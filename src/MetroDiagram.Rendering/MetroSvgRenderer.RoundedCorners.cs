@@ -90,9 +90,10 @@ public sealed partial class MetroSvgRenderer
     private static string BuildRouteGeometryAttributes(
         IReadOnlyList<SvgPoint> displayPoints,
         IReadOnlyList<SvgPoint> editPoints,
-        RouteCornerRounding cornerRounding)
+        RouteCornerRounding cornerRounding,
+        Func<SvgPoint, bool>? holdsStation = null)
     {
-        return $"d=\"{BuildRoundedPathData(displayPoints, cornerRounding)}\" data-points=\"{BuildPointList(editPoints)}\"";
+        return $"d=\"{BuildRoundedPathData(displayPoints, cornerRounding, holdsStation)}\" data-points=\"{BuildPointList(editPoints)}\"";
     }
 
     private static string BuildPointList(IReadOnlyList<SvgPoint> points)
@@ -115,7 +116,14 @@ public sealed partial class MetroSvgRenderer
     /// Renders a point list as path data. With rounding disabled this is exactly
     /// the polyline it replaces (M/L only).
     /// </summary>
-    private static string BuildRoundedPathData(IReadOnlyList<SvgPoint> points, RouteCornerRounding cornerRounding)
+    /// <param name="holdsStation">
+    /// Whether a corner has a station on it, and so may only be cut as deep as the
+    /// marker hides. Null treats every corner that way.
+    /// </param>
+    private static string BuildRoundedPathData(
+        IReadOnlyList<SvgPoint> points,
+        RouteCornerRounding cornerRounding,
+        Func<SvgPoint, bool>? holdsStation = null)
     {
         List<SvgPoint> cleaned = RemoveRepeatedPoints(points);
         if (cleaned.Count == 0)
@@ -150,7 +158,9 @@ public sealed partial class MetroSvgRenderer
             }
 
             double retreat = ResolveCornerRetreat(
-                cornerRounding,
+                holdsStation is null || holdsStation(vertex)
+                    ? cornerRounding
+                    : new RouteCornerRounding(cornerRounding.MaxRetreat, cornerRounding.MaxRetreat),
                 toPreviousX / previousLength,
                 toPreviousY / previousLength,
                 toNextX / nextLength,

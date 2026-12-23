@@ -75,7 +75,14 @@ namespace MetroDiagram.Engine
         /// Renders a point list as path data. With rounding disabled this draws
         /// exactly the polyline it replaces (M/L only).
         /// </summary>
-        private static string BuildRoundedPathData(IReadOnlyList<Point2> points, RouteCornerRounding cornerRounding)
+        /// <param name="holdsStation">
+        /// Whether a corner has a station on it, and so may only be cut as deep as
+        /// the marker hides. Null treats every corner that way.
+        /// </param>
+        private static string BuildRoundedPathData(
+            IReadOnlyList<Point2> points,
+            RouteCornerRounding cornerRounding,
+            Func<Point2, bool>? holdsStation = null)
         {
             List<Point2> cleaned = RemoveRepeatedPoints(points);
             if (cleaned.Count == 0)
@@ -110,7 +117,9 @@ namespace MetroDiagram.Engine
                 }
 
                 double retreat = ResolveCornerRetreat(
-                    cornerRounding,
+                    holdsStation == null || holdsStation(vertex)
+                        ? cornerRounding
+                        : new RouteCornerRounding(cornerRounding.MaxRetreat, cornerRounding.MaxRetreat),
                     toPreviousX / previousLength,
                     toPreviousY / previousLength,
                     toNextX / nextLength,

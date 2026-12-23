@@ -1279,10 +1279,27 @@ namespace MetroDiagram.Engine
                 stationPoints,
                 projector,
                 intercityRoutes);
+            Dictionary<string, StationMarker> markers = new Dictionary<string, StationMarker>();
+            if (options.LayoutMode == PortableLayoutMode.SchematicAnneal && options.SnapToOctilinearGrid)
+            {
+                // The snap puts lines on top of each other; this is the other half of it.
+                markers = ApplyCorridorLanes(renderedRoutes, stationPoints, options);
+                stationPoints = stationPoints.ToDictionary(
+                    pair => pair.Key,
+                    pair => markers.TryGetValue(pair.Key, out StationMarker marker)
+                        ? new Point2(marker.Center.X, marker.Center.Y)
+                        : pair.Value,
+                    StringComparer.Ordinal);
+            }
+
             // Intercity rail keeps its polyline: its sleeper marks are sampled
             // along the raw arc length, and rounding a corner underneath them
             // would slide every mark past its computed position.
             RouteCornerRounding cornerRounding = GetRouteCornerRounding(options);
+            Func<Point2, bool>? holdsStation = markers.Count == 0
+                ? null
+                : new Func<Point2, bool>(corner => markers.Values.Any(marker =>
+                    CorridorLanes.Distance(marker.Center, new MapPoint(corner.X, corner.Y)) < options.RouteWidth));
             foreach (RenderedRoute route in renderedRoutes)
             {
                 if (route.IsIntercity)
@@ -1328,7 +1345,7 @@ namespace MetroDiagram.Engine
                     .Append("\" stroke-width=\"").Append(F(options.RouteWidth))
                     .Append("\" stroke-linecap=\"round\" stroke-linejoin=\"round\" ")
                     .Append(rounded ? "d=\"" : "points=\"")
-                    .Append(rounded ? BuildRoundedPathData(route.Points, cornerRounding) : Points(route.Points))
+                    .Append(rounded ? BuildRoundedPathData(route.Points, cornerRounding, holdsStation) : Points(route.Points))
                     .Append("\"/>");
             }
             bool useSchematicRouteChains = options.LayoutMode == PortableLayoutMode.SchematicAnneal;
@@ -1347,14 +1364,25 @@ namespace MetroDiagram.Engine
                     radius = Math.Max(radius, options.StationRadius * 1.25);
                 }
 
+                bool spans = markers.TryGetValue(station.Id, out StationMarker marker)
+                    && marker.NeedsSpan(radius, options.RouteWidth);
+                if (spans)
+                {
+                    // Too many lanes for a circle to reach, so the marker is drawn
+                    // out into a capsule. Two round-capped lines, because <line> is
+                    // what the in-game browser is known to render.
+                    AppendStationSpan(svg, marker, (radius * 2) + 2, "#263442");
+                    AppendStationSpan(svg, marker, (radius * 2) - 2, "#ffffff");
+                }
+
                 svg.Append("<circle class=\"station\" data-station-id=\"").Append(Xml(station.Id))
                     .Append("\" cx=\"").Append(F(pair.Value.X)).Append("\" cy=\"").Append(F(pair.Value.Y))
-                    .Append("\" r=\"").Append(F(radius)).Append("\" fill=\"#ffffff\" stroke=\"#263442\" stroke-width=\"2\"/>");
+                    .Append("\" r=\"").Append(F(radius)).Append("\" fill=\"").Append(spans ? "none" : "#ffffff").Append("\" stroke=\"").Append(spans ? "none" : "#263442").Append("\" stroke-width=\"2\"/>");
             }
 
             if (useSchematicRouteChains)
             {
-                AppendCollisionAwareLabels(svg, options, stations, stationPoints, renderedRoutes, terminalIds, mapFrame);
+                AppendCollisionAwareLabels(svg, options, stations, stationPoints, markers, renderedRoutes, terminalIds, mapFrame);
             }
             else
             {
@@ -1510,6 +1538,7 @@ namespace MetroDiagram.Engine
             PortableRenderOptions options,
             Dictionary<string, MetroSnapshotStation> stations,
             Dictionary<string, Point2> stationPoints,
+            Dictionary<string, StationMarker> markers,
             List<RenderedRoute> renderedRoutes,
             HashSet<string> terminalIds,
             MapFrame mapFrame)
@@ -1519,7 +1548,7 @@ namespace MetroDiagram.Engine
                 .Select(pair =>
                 {
                     MetroSnapshotStation station = stations[pair.Key];
-                    double radius = GetStationRadius(station, terminalIds, options) + 2;
+                    double radius = GetClearRadius(station, markers, terminalIds, options) + 2;
                     return Rect2.FromCenter(pair.Value, radius * 2, radius * 2);
                 })
                 .ToList();
@@ -1527,7 +1556,7 @@ namespace MetroDiagram.Engine
             List<Rect2> labelBoxes = new List<Rect2>();
             List<LabelRequest> labelRequests = stationPoints
                 .Where(pair => stations.ContainsKey(pair.Key) && !ShouldHideGeneric(stations[pair.Key].Name, options))
-                .Select((pair, index) => CreateLabelRequest(stations[pair.Key], pair.Value, terminalIds, options, index))
+                .Select((pair, index) => CreateLabelRequest(stations[pair.Key], pair.Value, markers, terminalIds, options, index))
                 .OrderByDescending(request => request.Priority)
                 .ThenBy(request => request.Index)
                 .ToList();
@@ -1647,26 +1676,20 @@ namespace MetroDiagram.Engine
                 }
             }
 
-            if (options.LayoutMode == PortableLayoutMode.SchematicAnneal)
+            if (options.LayoutMode == PortableLayoutMode.SchematicAnneal && !options.SnapToOctilinearGrid)
             {
-                // With the snap on, lines share a corridor by lying on the same
-                // grid line while calling at different stops -- which the
-                // edge-keyed parallel plan cannot see, because it pairs lines
-                // only where they run station-for-station. The corridor plan
-                // keys on heading and intercept instead, which is exact once the
-                // layout is snapped. Same gating as the desktop: the two passes
-                // are alternatives, never both.
-                if (options.SnapToOctilinearGrid)
-                {
-                    ApplyCorridorLanes(rendered, options);
-                }
-                else
-                {
-                    ApplyParallelCorridorOffsets(rendered, options);
-                }
+                ApplyParallelCorridorOffsets(rendered, options);
             }
 
             return rendered;
+        }
+
+        private static void AppendStationSpan(StringBuilder svg, StationMarker marker, double width, string color)
+        {
+            svg.Append("<line class=\"station-span\" x1=\"").Append(F(marker.From.X)).Append("\" y1=\"").Append(F(marker.From.Y))
+                .Append("\" x2=\"").Append(F(marker.To.X)).Append("\" y2=\"").Append(F(marker.To.Y))
+                .Append("\" stroke=\"").Append(color).Append("\" stroke-width=\"").Append(F(width))
+                .Append("\" stroke-linecap=\"round\"/>");
         }
 
         // ---- Parallel shared corridors ----
@@ -1953,6 +1976,7 @@ namespace MetroDiagram.Engine
         private static LabelRequest CreateLabelRequest(
             MetroSnapshotStation station,
             Point2 point,
+            Dictionary<string, StationMarker> markers,
             HashSet<string> terminalIds,
             PortableRenderOptions options,
             int index)
@@ -1964,7 +1988,7 @@ namespace MetroDiagram.Engine
                 station,
                 point,
                 string.IsNullOrWhiteSpace(station.Name) ? station.Id : station.Name,
-                GetStationRadius(station, terminalIds, options),
+                GetClearRadius(station, markers, terminalIds, options),
                 priority,
                 index,
                 station.IsInterchange || terminal);
@@ -2203,6 +2227,18 @@ namespace MetroDiagram.Engine
             double third = Orientation(c, d, a);
             double fourth = Orientation(c, d, b);
             return first * second <= 0 && third * fourth <= 0;
+        }
+
+        private static double GetClearRadius(
+            MetroSnapshotStation station,
+            Dictionary<string, StationMarker> markers,
+            HashSet<string> terminalIds,
+            PortableRenderOptions options)
+        {
+            double radius = GetStationRadius(station, terminalIds, options);
+            return markers.TryGetValue(station.Id, out StationMarker marker)
+                ? marker.ClearRadius(radius, options.RouteWidth)
+                : radius;
         }
 
         private static double GetStationRadius(MetroSnapshotStation station, HashSet<string> terminalIds, PortableRenderOptions options)

@@ -61,11 +61,12 @@ public sealed partial class MetroSvgRenderer
 
         AppendHeader(svg, document, options);
         AppendEmptyNotice(svg, stations, lines, options);
-        AppendRoutes(svg, stations, displayFamilies, stationsById, stationPoints, terminalStationIds, geometry, options, hasLegend, warnings);
+        Dictionary<string, StationMarker> markers = AppendRoutes(svg, stations, displayFamilies, stationsById, stationPoints, terminalStationIds, geometry, options, hasLegend, warnings);
+        stationPoints = MoveStationsToMarkers(stationPoints, markers);
         AppendVirtualTransferHints(svg, stations, stationPoints, options);
-        AppendStations(svg, stations, stationPoints, stationAnchors.Anchors, geometry.SchematicStationAdjustments, geometry.SchematicV2DenseStationPairs, terminalStationIds, options);
+        AppendStations(svg, stations, stationPoints, markers, stationAnchors.Anchors, geometry.SchematicStationAdjustments, geometry.SchematicV2DenseStationPairs, terminalStationIds, options);
         AppendMapIcons(svg, options);
-        AppendLabels(svg, stations, displayFamilies, stationPoints, stationAnchors.Anchors, geometry.SchematicStationAdjustments, terminalStationIds, options, hasLegend);
+        AppendLabels(svg, stations, displayFamilies, stationPoints, markers, stationAnchors.Anchors, geometry.SchematicStationAdjustments, terminalStationIds, options, hasLegend);
         AppendLegend(svg, SortFamiliesForLegend(displayFamilies), options, hasLegend);
         AppendFooter(svg, options);
 

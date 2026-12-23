@@ -91,6 +91,13 @@ public static readonly List<(string Name, Action Test)> tests =
     ("snapped layout stays clear of the header banner", SnappedLayoutStaysClearOfTheHeaderBanner),
     ("corridor lanes stop lines drawing over each other", CorridorLanesStopLinesDrawingOverEachOther),
     ("in-game corridor lanes ship with the snap that needs them", InGameCorridorLanesShipWithTheSnapThatNeedsThem),
+    ("octilinear snap never puts two stations on one spot", OctilinearSnapNeverPutsTwoStationsOnOneSpot),
+    ("corridor lanes separate lines only where they run together", CorridorLanesSeparateLinesOnlyWhereTheyRunTogether),
+    ("corridor lanes order lines by where they turn off", CorridorLanesOrderLinesByWhereTheyTurnOff),
+    ("a line that turns back leaves no stub past the station", ALineThatTurnsBackLeavesNoStubPastTheStation),
+    ("plain stops slide off corners and interchanges do not", PlainStopsSlideOffCornersAndInterchangesDoNot),
+    ("a loop line closes at the station it starts from", ALoopLineClosesAtTheStationItStartsFrom),
+    ("both renderers keep every line on every station it serves", BothRenderersKeepEveryLineOnEveryStationItServes),
     ("portable snapshot is immutable and revision ignores export time", PortableSnapshotIsImmutableAndRevisionIgnoresExportTime),
     ("portable snapshot JSON preserves the exporter schema", PortableSnapshotJsonPreservesExporterSchema),
     ("portable geographic renderer matches desktop route semantics", PortableGeographicRendererMatchesDesktopRouteSemantics),
@@ -7086,6 +7093,203 @@ static void CorridorLanesStopLinesDrawingOverEachOther()
     // Halved because every overlapping pair is counted from both sides.
     double share = total > 0 ? 100 * overlapping / 2 / total : 0;
     Assert(share < 8, $"{share:F1}% of stroke length has two different lines drawn on top of each other.");
+}
+
+static void OctilinearSnapNeverPutsTwoStationsOnOneSpot()
+{
+    // Three short lines round a triangle. Their bearings, 20, 35 and 27 degrees,
+    // round to east, north-east and north-east, and the only triangle with those
+    // sides has 0 and 1 on the same spot. Fifteen of the 29 real networks had
+    // stations vanish under each other this way.
+    MapPoint[] positions = [new(0, 0), new(94, 34), new(176, 91)];
+    IReadOnlyList<IReadOnlyList<int>> routes = [[0, 1], [1, 2], [0, 2]];
+    OctilinearSnapResult result = OctilinearSnap.Apply(positions, routes, 15);
+
+    for (int i = 0; i < 3; i++)
+    {
+        for (int j = i + 1; j < 3; j++)
+        {
+            double gap = Math.Sqrt(Math.Pow(result.Positions[i].X - result.Positions[j].X, 2) + Math.Pow(result.Positions[i].Y - result.Positions[j].Y, 2));
+            Assert(gap > 15, $"Stations {i} and {j} ended up {gap:F1} apart; their markers are 15 wide.");
+        }
+    }
+
+    Assert(result.TurnedEdgeCount > 0, "Nothing had to give way, so this triangle no longer tests anything.");
+}
+
+/// <summary>Lanes for hand-made lines, with a 10-wide stroke, 14 between lanes and 16-wide markers.</summary>
+static CorridorLaneLayout ArrangeTestLanes(params (string Lane, (double X, double Y)[] Points)[] lines)
+{
+    return CorridorLanes.Arrange(
+        lines.Select(line => new LaneRoute(line.Lane, line.Points.Select(point => new MapPoint(point.X, point.Y)).ToList())).ToList(),
+        10,
+        14,
+        16,
+        keepStopsOffCorners: true);
+}
+
+static double DistanceToSegment((double X, double Y) point, (double X, double Y) a, (double X, double Y) b)
+{
+    double dx = b.X - a.X;
+    double dy = b.Y - a.Y;
+    double square = (dx * dx) + (dy * dy);
+    double along = square < 1e-9 ? 0 : Math.Clamp((((point.X - a.X) * dx) + ((point.Y - a.Y) * dy)) / square, 0, 1);
+    return Distance(point, (a.X + (dx * along), a.Y + (dy * along)));
+}
+
+static void CorridorLanesSeparateLinesOnlyWhereTheyRunTogether()
+{
+    // Red and blue share 0-400 on one grid line; green has 500-900 to itself.
+    // Red and its own branch are one service to the reader and stay one line.
+    CorridorLaneLayout lanes = ArrangeTestLanes(
+        ("red", [(0, 0), (200, 0), (400, 0)]),
+        ("blue", [(0, 0), (400, 0)]),
+        ("red", [(200, 0), (400, 0), (400, 300)]),
+        ("green", [(500, 0), (900, 0)]));
+
+    double Height(int route, int point) => lanes.Routes[route][point].Y;
+    Assert(Math.Abs(Math.Abs(Height(0, 0) - Height(1, 0)) - 14) < 0.01, $"Red and blue are {Math.Abs(Height(0, 0) - Height(1, 0)):F1} apart, not one lane.");
+    Assert(Math.Abs(Height(0, 0) + Height(1, 0)) < 0.01, "Two lines did not share the move equally.");
+    Assert(Math.Abs(Height(2, 0) - Height(0, 0)) < 0.01, "A line and its same-colour branch were given separate lanes.");
+    Assert(Height(3, 0) == 0 && Height(3, 1) == 0, "A line with the track to itself was moved.");
+
+    // The stop only red serves follows red off the shared centreline. Its
+    // interchanges sit between the two.
+    Assert(Math.Abs(lanes.Stations[new MapPoint(200, 0)].Center.Y - Height(0, 1)) < 0.01, "A plain stop was left beside its line.");
+    Assert(Math.Abs(lanes.Stations[new MapPoint(0, 0)].Center.Y) < 0.01, "An interchange is not centred on its lines.");
+}
+
+static void CorridorLanesOrderLinesByWhereTheyTurnOff()
+{
+    // Both lines run the same track and part at the end, one up, one down.
+    // Whichever way they are listed and named, the one going up belongs on top.
+    foreach ((string up, string down) in new[] { ("a", "b"), ("b", "a") })
+    {
+        CorridorLaneLayout lanes = ArrangeTestLanes(
+            (up, [(0, 0), (200, 0), (400, 0), (400, -200)]),
+            (down, [(0, 0), (200, 0), (400, 0), (400, 200)]));
+        Assert(lanes.Routes[0][0].Y < lanes.Routes[1][0].Y, $"Line {up} turns up but was put below, so the two cross to part.");
+    }
+
+    // The same through a bend they take together.
+    CorridorLaneLayout bent = ArrangeTestLanes(
+        ("a", [(0, 0), (200, 0), (200, 200), (400, 200)]),
+        ("b", [(0, 0), (200, 0), (200, 200), (0, 200)]));
+    for (int i = 0; i + 1 < bent.Routes[0].Count; i++)
+    {
+        for (int j = 0; j + 1 < bent.Routes[1].Count; j++)
+        {
+            Assert(!SegmentsCross(bent.Routes[0][i], bent.Routes[0][i + 1], bent.Routes[1][j], bent.Routes[1][j + 1]),
+                "Two lines that part on opposite sides after a shared bend cross each other.");
+        }
+    }
+}
+
+static bool SegmentsCross(MapPoint a, MapPoint b, MapPoint c, MapPoint d)
+{
+    static double Side(MapPoint a, MapPoint b, MapPoint p) => ((b.X - a.X) * (p.Y - a.Y)) - ((b.Y - a.Y) * (p.X - a.X));
+    return Side(a, b, c) * Side(a, b, d) < -1e-6 && Side(c, d, a) * Side(c, d, b) < -1e-6;
+}
+
+static void ALineThatTurnsBackLeavesNoStubPastTheStation()
+{
+    // Red reverses at 200 while blue runs through. The lane used to be applied
+    // along each edge's own direction, which flips at a reversal, and the line
+    // overshot the station by the whole width of the corridor.
+    CorridorLaneLayout lanes = ArrangeTestLanes(
+        ("red", [(400, 0), (200, 0), (400, 0), (400, 200)]),
+        ("blue", [(0, 0), (200, 0), (400, 0), (600, 0)]));
+    double leftmost = lanes.Routes[0].Min(point => point.X);
+    Assert(leftmost > 199.9, $"The line runs on to {leftmost:F1}, past the station it turns back at.");
+}
+
+static void PlainStopsSlideOffCornersAndInterchangesDoNot()
+{
+    CorridorLaneLayout plain = ArrangeTestLanes(("red", [(0, 0), (200, 0), (200, 300)]));
+    MapPoint stop = plain.Stations[new MapPoint(200, 0)].Center;
+    Assert(plain.Routes[0].Any(point => point.X == 200 && point.Y == 0), "The line itself changed; only the marker should move.");
+    Assert(stop.X == 200 && stop.Y > 10, $"The stop is still in the corner, at {stop.X:F1},{stop.Y:F1}.");
+    Assert(plain.Routes[0].Contains(stop), "The Viewer finds stations on a line by its vertices, and this one is missing.");
+
+    CorridorLaneLayout interchange = ArrangeTestLanes(
+        ("red", [(0, 0), (200, 0), (200, 300)]),
+        ("blue", [(200, -300), (200, 0), (500, 0)]));
+    MapPoint shared = interchange.Stations[new MapPoint(200, 0)].Center;
+    Assert(shared.X == 200 && shared.Y == 0, "An interchange was moved off one of its lines.");
+
+    // No room: another station stands where the stop would go, on both sides.
+    CorridorLaneLayout crowded = ArrangeTestLanes(
+        ("red", [(180, 0), (200, 0), (200, 20)]));
+    Assert(crowded.Stations[new MapPoint(200, 0)].Center.Equals(new MapPoint(200, 0)), "A stop slid into its neighbour.");
+}
+
+static void ALoopLineClosesAtTheStationItStartsFrom()
+{
+    // Once with room to slide each way round, once on its own and once with a
+    // neighbour pushing it into a lane.
+    foreach (double width in new[] { 200.0, 400.0 })
+    {
+        (string, (double, double)[]) loop = ("red", [(0, 0), (width, 0), (width, 300), (0, 300), (0, 0)]);
+        foreach (CorridorLaneLayout lanes in new[]
+        {
+            ArrangeTestLanes(loop),
+            ArrangeTestLanes(loop, ("blue", [(-200, 0), (width + 200, 0)]))
+        })
+        {
+            IReadOnlyList<MapPoint> path = lanes.Routes[0];
+            MapPoint station = lanes.Stations[new MapPoint(0, 0)].Center;
+            Assert(path[0].Equals(path[path.Count - 1]), $"The loop starts at {path[0].X:F1},{path[0].Y:F1} and ends at {path[path.Count - 1].X:F1},{path[path.Count - 1].Y:F1}.");
+            Assert(Math.Abs(path[0].X - station.X) + Math.Abs(path[0].Y - station.Y) < 0.01, "The loop does not close at its station.");
+        }
+    }
+}
+
+static void BothRenderersKeepEveryLineOnEveryStationItServes()
+{
+    foreach (string sample in new[] { "sample-metro-large-network", "sample-metro-branch", "sample-metro-interchange", "sample-metro-loop" })
+    {
+        MetroExportDocument document = MetroJsonLoader.LoadFromFile(
+            Path.Combine(FindRepositoryRoot(), "samples", sample + ".json")).Document!;
+        Dictionary<string, MetroLine> lines = document.Network!.Lines!.ToDictionary(line => line.Id!);
+        string desktop = new MetroSvgRenderer().Render(
+            document, new SvgRenderOptions { LayoutMode = SvgLayoutMode.SchematicBeta }).Svg;
+        string game = new PortableMetroSvgRenderer().Render(
+            MetroNetworkSnapshotAdapter.FromDocument(document), PortableRenderProfiles.CreateInGameSchematic(true, false)).Svg;
+
+        foreach ((string surface, string svg) in new[] { ("desktop", desktop), ("in-game", game) })
+        {
+            XDocument xml = XDocument.Parse(svg);
+            Dictionary<string, (double X, double Y, double R)> stations = xml.Descendants()
+                .Where(element => element.Name.LocalName == "circle"
+                    && ((string?)element.Attribute("class") ?? "").Split(' ').Contains("station")
+                    && element.Attribute("data-station-id") is not null)
+                .ToDictionary(element => (string)element.Attribute("data-station-id")!, element => (
+                    double.Parse((string)element.Attribute("cx")!, CultureInfo.InvariantCulture),
+                    double.Parse((string)element.Attribute("cy")!, CultureInfo.InvariantCulture),
+                    double.Parse((string)element.Attribute("r")!, CultureInfo.InvariantCulture)));
+
+            foreach ((string id, (double X, double Y, double R) station) in stations)
+            {
+                foreach ((string otherId, (double X, double Y, double R) other) in stations)
+                {
+                    Assert(id == otherId || Distance((station.X, station.Y), (other.X, other.Y)) >= station.R + other.R,
+                        $"{sample}, {surface}: stations {id} and {otherId} are drawn on top of each other.");
+                }
+            }
+
+            foreach (XElement route in GetRouteElements(xml))
+            {
+                List<(double X, double Y)> path = SplitPoints(route.RouteLayoutPoints()).ToList();
+                foreach (string stop in lines[(string)route.Attribute("data-line-id")!].Stops!.Where(stations.ContainsKey))
+                {
+                    (double X, double Y, double R) station = stations[stop];
+                    double gap = Enumerable.Range(0, path.Count - 1)
+                        .Min(i => DistanceToSegment((station.X, station.Y), path[i], path[i + 1]));
+                    Assert(gap <= station.R + 5, $"{sample}, {surface}: a line passes {gap:F1} from {stop}, where it stops.");
+                }
+            }
+        }
+    }
 }
 
 static void InGameCorridorLanesShipWithTheSnapThatNeedsThem()

@@ -267,7 +267,8 @@ public sealed partial class MetroSvgRenderer
         return null;
     }
 
-    private static void AppendRoutes(
+    /// <summary>Returns where the stations belong once their lines are in lanes; empty when nothing moved.</summary>
+    private static Dictionary<string, StationMarker> AppendRoutes(
         StringBuilder svg,
         List<MetroStation> stations,
         List<DisplayLineFamily> families,
@@ -333,9 +334,9 @@ public sealed partial class MetroSvgRenderer
                 svg,
                 BuildGeographicCorridorRenderPlan(renderRoutes, stationsById, geometry, options),
                 options);
-            AppendTransitMapRouteBadges(svg, renderRoutes, stations, stationPoints, terminalStationIds, options, hasLegend);
+            AppendTransitMapRouteBadges(svg, renderRoutes, stations, stationPoints, [], terminalStationIds, options, hasLegend);
             svg.AppendLine("</g>");
-            return;
+            return [];
         }
 
         // With the octilinear snap on, lines share a corridor by lying on the
@@ -344,9 +345,17 @@ public sealed partial class MetroSvgRenderer
         // station-for-station. The corridor plan keys on heading and intercept
         // instead, which is exact once the layout is snapped.
         bool useCorridorLanes = IsBetaLayout(options) && options.EnableOctilinearSnap;
-        Dictionary<(int Route, int Polyline, int Edge), double> corridorLanes = useCorridorLanes
-            ? BuildCorridorLanePlan(renderRoutes, options)
-            : [];
+        CorridorLaneLayout? corridorLanes = useCorridorLanes ? ArrangeCorridorLanes(renderRoutes, options) : null;
+        Dictionary<string, StationMarker> markers = corridorLanes is null
+            ? []
+            : FindStationMarkers(corridorLanes, geometry.StationPoints);
+        stationPoints = MoveStationsToMarkers(stationPoints, markers);
+        double markerReach = SvgVisualStyle.From(options).BaseRouteWidth;
+        Func<SvgPoint, bool>? holdsStation = corridorLanes is null
+            ? null
+            : corner => markers.Values.Any(marker =>
+                Distance(new SvgPoint(marker.Center.X, marker.Center.Y), corner) < markerReach);
+        int laneIndex = 0;
         Dictionary<ParallelEdgeKey, ParallelSharedEdge> parallelPlan =
             IsAnnealFamilyLayout(options) && !useCorridorLanes
                 ? BuildParallelCorridorPlan(renderRoutes, options)
@@ -363,18 +372,19 @@ public sealed partial class MetroSvgRenderer
             for (int i = 0; i < routePolylines.Count; i++)
             {
                 RoutePolyline polyline = routePolylines[i];
-                List<SvgPoint> drawnPoints = useCorridorLanes
-                    ? OffsetRouteForCorridorLane(polyline.Points, routeIndex, i, corridorLanes)
+                List<SvgPoint> drawnPoints = corridorLanes is not null
+                    ? corridorLanes.Routes[laneIndex++].Select(point => new SvgPoint(point.X, point.Y)).ToList()
                     : parallelPlan.Count > 0
                         ? OffsetRouteForParallelCorridor(polyline.Points, family.FamilyKey, parallelPlan)
                         : polyline.Points;
                 drawnPoints = InsertUserBends(drawnPoints, stationPoints, options.LayoutOverrides);
                 string geometryAttributes = BuildRouteGeometryAttributes(
-                    IsBetaLayout(options)
+                    IsBetaLayout(options) && corridorLanes is null
                         ? BuildStationStraightRuns(drawnPoints, stationPoints, stationsById, options)
                         : drawnPoints,
                     drawnPoints,
-                    GetRouteCornerRounding(options));
+                    GetRouteCornerRounding(options),
+                    holdsStation);
                 string pathPointAttributes = routePointSet.Source == "pathPoints"
                     ? $" data-path-point-count=\"{routePointSet.OriginalPathPointCount}\" data-cleaned-path-point-count=\"{routePointSet.CleanedPathPointCount}\" data-path-reduction-ratio=\"{Format(routePointSet.ReductionRatio)}\" data-max-path-segment-length=\"{Format(routePointSet.MaxPathSegmentLength)}\" data-suspicious-jump-count=\"{routePointSet.SuspiciousJumpCount}\" data-path-simplification-tolerance=\"{Format(routePointSet.EffectiveSimplificationTolerance)}\""
                     : string.Empty;
@@ -422,8 +432,9 @@ public sealed partial class MetroSvgRenderer
             }
         }
 
-        AppendTransitMapRouteBadges(svg, renderRoutes, stations, stationPoints, terminalStationIds, options, hasLegend);
+        AppendTransitMapRouteBadges(svg, renderRoutes, stations, stationPoints, markers, terminalStationIds, options, hasLegend);
         svg.AppendLine("</g>");
+        return markers;
     }
 
     private static string BuildSchematicV2RouteGuideAttributes(DisplayLineFamily family, RenderGeometry geometry)
@@ -462,6 +473,7 @@ public sealed partial class MetroSvgRenderer
         List<RenderRoute> renderRoutes,
         List<MetroStation> stations,
         Dictionary<string, SvgPoint> stationPoints,
+        Dictionary<string, StationMarker> markers,
         HashSet<string> terminalStationIds,
         SvgRenderOptions options,
         bool hasLegend)
@@ -472,7 +484,7 @@ public sealed partial class MetroSvgRenderer
         }
 
         List<DisplayLineFamily> badgeFamilies = renderRoutes.Select(route => route.Family).DistinctBy(family => family.FamilyKey).ToList();
-        List<SvgRect> occupiedBoxes = BuildTransitMapBadgeOccupiedBoxes(stations, badgeFamilies, stationPoints, terminalStationIds, options, hasLegend);
+        List<SvgRect> occupiedBoxes = BuildTransitMapBadgeOccupiedBoxes(stations, badgeFamilies, stationPoints, markers, terminalStationIds, options, hasLegend);
         SvgRect bounds = CreateGeometryBounds(options, reserveLegendSpace: false);
         svg.AppendLine("""<g id="route-badges" data-map-style="transit-map">""");
         foreach (RenderRoute renderRoute in renderRoutes)
@@ -509,6 +521,7 @@ public sealed partial class MetroSvgRenderer
         List<MetroStation> stations,
         List<DisplayLineFamily> displayFamilies,
         Dictionary<string, SvgPoint> stationPoints,
+        Dictionary<string, StationMarker> markers,
         HashSet<string> terminalStationIds,
         SvgRenderOptions options,
         bool hasLegend)
@@ -521,7 +534,7 @@ public sealed partial class MetroSvgRenderer
             occupied.Add(SvgRect.FromCenter(point.X, point.Y, markerRadius * markerBufferMultiplier, markerRadius * markerBufferMultiplier));
         }
 
-        foreach (PlacedLabel label in BuildPlacedLabels(stations, displayFamilies, stationPoints, terminalStationIds, options, hasLegend))
+        foreach (PlacedLabel label in BuildPlacedLabels(stations, displayFamilies, stationPoints, markers, terminalStationIds, options, hasLegend))
         {
             double inflateX = IsSchematicMapLayout(options) ? 12 : 8;
             double inflateY = IsSchematicMapLayout(options) ? 8 : 6;
@@ -781,6 +794,7 @@ public sealed partial class MetroSvgRenderer
         StringBuilder svg,
         List<MetroStation> stations,
         Dictionary<string, SvgPoint> stationPoints,
+        Dictionary<string, StationMarker> markers,
         Dictionary<string, StationRenderAnchor> stationAnchors,
         Dictionary<string, SchematicStationAdjustment> schematicStationAdjustments,
         List<SchematicV2DenseStationPair> schematicV2DenseStationPairs,
@@ -814,8 +828,20 @@ public sealed partial class MetroSvgRenderer
             string schematicAdjustmentAttributes = BuildSchematicStationAdjustmentAttributes(station.Id!, schematicStationAdjustments);
             string schematicV2DenseAttributes = BuildSchematicV2DenseStationAttributes(station.Id!, schematicV2DenseStationPairs);
             string layoutOverrideAttributes = IsStationOverridden(station.Id!, options.LayoutOverrides) ? " data-layout-override=\"station\"" : string.Empty;
-            svg.AppendLine($"""<circle class="{stationClass}" data-station-id="{Escape(station.Id)}"{anchorAttributes}{schematicAdjustmentAttributes}{schematicV2DenseAttributes}{layoutOverrideAttributes} data-station-terminal="{(isTerminal ? "true" : "false")}" data-marker-stroke-width="{Format(strokeWidth)}" cx="{Format(point.X)}" cy="{Format(point.Y)}" r="{Format(radius)}" />""");
-            if (IsTransitMapStyle(options) && isInterchange)
+            bool spans = markers.TryGetValue(station.Id!, out StationMarker marker)
+                && marker.NeedsSpan(radius, visualStyle.BaseRouteWidth);
+            if (spans)
+            {
+                // Too many lanes for a circle to reach: draw the marker out into a
+                // capsule across them. The circle stays, invisible, because it is
+                // what the Viewer drags.
+                AppendStationSpan(svg, station.Id!, marker, (radius * 2) + strokeWidth, "#1f2933");
+                AppendStationSpan(svg, station.Id!, marker, (radius * 2) - strokeWidth, "#ffffff");
+            }
+
+            string spanAttributes = spans ? " style=\"fill-opacity:0;stroke:none\"" : string.Empty;
+            svg.AppendLine($"""<circle class="{stationClass}" data-station-id="{Escape(station.Id)}"{anchorAttributes}{schematicAdjustmentAttributes}{schematicV2DenseAttributes}{layoutOverrideAttributes} data-station-terminal="{(isTerminal ? "true" : "false")}" data-marker-stroke-width="{Format(strokeWidth)}" cx="{Format(point.X)}" cy="{Format(point.Y)}" r="{Format(radius)}"{spanAttributes} />""");
+            if (IsTransitMapStyle(options) && isInterchange && !spans)
             {
                 double innerRadius = Math.Max(2.8, radius - 3.8);
                 svg.AppendLine($"""<circle class="station-interchange-inner" data-station-id="{Escape(station.Id)}" cx="{Format(point.X)}" cy="{Format(point.Y)}" r="{Format(innerRadius)}" />""");
@@ -825,18 +851,24 @@ public sealed partial class MetroSvgRenderer
         svg.AppendLine("</g>");
     }
 
+    private static void AppendStationSpan(StringBuilder svg, string stationId, StationMarker marker, double width, string color)
+    {
+        svg.AppendLine($"""<line class="station-span" data-station-id="{Escape(stationId)}" x1="{Format(marker.From.X)}" y1="{Format(marker.From.Y)}" x2="{Format(marker.To.X)}" y2="{Format(marker.To.Y)}" stroke="{color}" stroke-width="{Format(width)}" stroke-linecap="round" />""");
+    }
+
     private static void AppendLabels(
         StringBuilder svg,
         List<MetroStation> stations,
         List<DisplayLineFamily> displayFamilies,
         Dictionary<string, SvgPoint> stationPoints,
+        Dictionary<string, StationMarker> markers,
         Dictionary<string, StationRenderAnchor> stationAnchors,
         Dictionary<string, SchematicStationAdjustment> schematicStationAdjustments,
         HashSet<string> terminalStationIds,
         SvgRenderOptions options,
         bool hasLegend)
     {
-        List<PlacedLabel> placedLabels = BuildPlacedLabels(stations, displayFamilies, stationPoints, terminalStationIds, options, hasLegend);
+        List<PlacedLabel> placedLabels = BuildPlacedLabels(stations, displayFamilies, stationPoints, markers, terminalStationIds, options, hasLegend);
         svg.AppendLine("""<g id="labels">""");
         foreach (PlacedLabel label in placedLabels.OrderBy(label => label.Priority).ThenBy(label => label.Index))
         {
@@ -945,6 +977,7 @@ public sealed partial class MetroSvgRenderer
         List<MetroStation> stations,
         List<DisplayLineFamily> displayFamilies,
         Dictionary<string, SvgPoint> stationPoints,
+        Dictionary<string, StationMarker> markers,
         HashSet<string> terminalStationIds,
         SvgRenderOptions options,
         bool hasLegend)
@@ -954,7 +987,7 @@ public sealed partial class MetroSvgRenderer
             .Select(station =>
             {
                 SvgPoint point = stationPoints[station.Id!];
-                double radius = GetStationRadius(station, options) + 1.5;
+                double radius = GetClearStationRadius(station, markers, options) + 1.5;
                 return SvgRect.FromCenter(point.X, point.Y, radius * 2, radius * 2);
             })
             .ToList();
@@ -985,7 +1018,7 @@ public sealed partial class MetroSvgRenderer
 
             int priority = CalculateLabelPriority(isInterchange, isTerminal, isGenericName);
             bool canHideWhenCrowded = !isProtected && (isGenericName || (!isInterchange && !isTerminal));
-            labelRequests.Add(new LabelRequest(station, name, point, GetStationRadius(station, options), priority, i, isProtected, canHideWhenCrowded, isInterchange, isTerminal, isGenericName));
+            labelRequests.Add(new LabelRequest(station, name, point, GetClearStationRadius(station, markers, options), priority, i, isProtected, canHideWhenCrowded, isInterchange, isTerminal, isGenericName));
         }
 
         SvgRect allowedBounds = CreateAllowedLabelBounds(options, hasLegend);

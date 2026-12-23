@@ -6,6 +6,31 @@ This file contains current high-level decisions only. Full historical decisions 
 docs\archive\2026-06-18-doc-consolidation\DECISION_LOG.full.md
 ```
 
+## Keep One Copy Of The Snap And The Lanes, In The Engine
+
+Decision: `OctilinearSnap` and `CorridorLanes` live in `MetroDiagram.Engine`
+and both renderers call them. Do not port layout passes by hand.
+
+Reason: they existed twice. The snap reached the in-game renderer without the
+lanes it depends on and shipped that way in 0.1.0, and both copies skipped
+exactly coincident stations when keeping stations apart, so 15 of 29 real
+networks drew stations on top of each other on one surface or the other.
+
+Consequence: a pass takes and returns plain points (`MapPoint`) and knows nothing
+about either renderer's types. Fixing one fixes both; check both surfaces.
+
+## Slide Stops Off Corners Instead Of Bending The Line Around Them
+
+Decision: when a line turns at a plain stop, move the marker along the line. The
+line does not change. Interchanges keep their corners.
+
+Reason: carrying the line straight past the stop and back left a visible hook on
+every 45-degree turn, because no heading lies between two neighbouring ones.
+
+Consequence: a marker no longer sits exactly where the layout put its station.
+`CorridorLaneLayout.Stations` maps one to the other. The older pass in
+`MetroSvgRenderer.StationStraightRuns.cs` only runs with the snap turned off.
+
 ## Separate PDX Metadata Updates From Mod Binary Updates
 
 Decision: publish bilingual PDX descriptions with

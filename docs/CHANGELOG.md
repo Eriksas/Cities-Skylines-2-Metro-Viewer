@@ -4,6 +4,20 @@
 
 ### Rendering
 
+`schematic-beta` and the in-game schematic only. `geographic`,
+`schematic-anneal` and `schematic-map` draw exactly what they did.
+
+- Fixed stations being drawn on top of each other. Aligning lines to compass
+  headings could squeeze neighbouring stations onto one spot.
+- Lines that share a corridor in the in-game schematic now run side by side
+  instead of covering each other.
+- Lines are ordered within a corridor by where they leave it, so fewer of them
+  cross on the way out.
+- Station markers sit on their lines. A marker too small to reach every line that
+  stops there is stretched across them.
+- Corners fall between stations rather than on plain stops, with rounder curves.
+- Loop lines close.
+
 - Removed the `schematic-v2` layout mode. `schematic-map` is built on the same
   layout engine and is unchanged; the engine keeps its `SchematicV2` file and
   attribute names. A saved Viewer setting of `schematic-v2` now opens
