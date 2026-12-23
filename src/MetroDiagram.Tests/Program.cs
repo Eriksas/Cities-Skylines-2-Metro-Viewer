@@ -7217,6 +7217,15 @@ static void PlainStopsSlideOffCornersAndInterchangesDoNot()
     MapPoint shared = interchange.Stations[new MapPoint(200, 0)].Center;
     Assert(shared.X == 200 && shared.Y == 0, "An interchange was moved off one of its lines.");
 
+    // Two lines of one colour that both end here. It looks like a corner, but
+    // sliding the marker along one leaves the end of the other behind.
+    CorridorLaneLayout terminus = ArrangeTestLanes(
+        ("red", [(0, 0), (200, 0)]),
+        ("red", [(200, 300), (200, 0)]));
+    StationMarker meeting = terminus.Stations[new MapPoint(200, 0)];
+    Assert(meeting.Center.X == 200 && meeting.Center.Y == 0 && !meeting.NeedsSpan(8, 10),
+        "Where two lines end, the marker slid away from one of them and was stretched to reach back.");
+
     // No room: another station stands where the stop would go, on both sides.
     CorridorLaneLayout crowded = ArrangeTestLanes(
         ("red", [(180, 0), (200, 0), (200, 20)]));

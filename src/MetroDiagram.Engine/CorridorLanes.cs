@@ -159,8 +159,30 @@ namespace MetroDiagram.Engine
         {
             Dictionary<MapPoint, HashSet<MapPoint>> neighbours = new Dictionary<MapPoint, HashSet<MapPoint>>();
             Dictionary<MapPoint, HashSet<string>> laneKeys = new Dictionary<MapPoint, HashSet<string>>();
+
+            // Where a line only ends. Two lines of one colour that both end at a
+            // stop look like one line turning there, but sliding the marker along
+            // either of them would leave the other's end behind.
+            HashSet<MapPoint> termini = new HashSet<MapPoint>();
             foreach (LaneRoute route in routes)
             {
+                foreach (MapPoint end in new[] { route.Points[0], route.Points[route.Points.Count - 1] })
+                {
+                    HashSet<MapPoint> reached = new HashSet<MapPoint>();
+                    for (int i = 0; i < route.Points.Count; i++)
+                    {
+                        if (route.Points[i].Equals(end))
+                        {
+                            reached.UnionWith(route.Points.Skip(i - 1).Take(i == 0 ? 2 : 3).Where(point => !point.Equals(end)));
+                        }
+                    }
+
+                    if (reached.Count < 2)
+                    {
+                        termini.Add(end);
+                    }
+                }
+
                 for (int i = 0; i < route.Points.Count; i++)
                 {
                     if (!neighbours.TryGetValue(route.Points[i], out HashSet<MapPoint>? around))
@@ -187,7 +209,10 @@ namespace MetroDiagram.Engine
                 new Dictionary<MapPoint, (MapPoint Towards, double Distance)>();
             foreach (KeyValuePair<MapPoint, HashSet<MapPoint>> stop in neighbours)
             {
-                if (!stops.Contains(stop.Key) || stop.Value.Count != 2 || laneKeys[stop.Key].Count != 1)
+                if (!stops.Contains(stop.Key)
+                    || stop.Value.Count != 2
+                    || laneKeys[stop.Key].Count != 1
+                    || termini.Contains(stop.Key))
                 {
                     continue;
                 }
