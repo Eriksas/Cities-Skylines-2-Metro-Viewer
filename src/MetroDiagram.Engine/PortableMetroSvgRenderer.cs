@@ -1649,7 +1649,21 @@ namespace MetroDiagram.Engine
 
             if (options.LayoutMode == PortableLayoutMode.SchematicAnneal)
             {
-                ApplyParallelCorridorOffsets(rendered, options);
+                // With the snap on, lines share a corridor by lying on the same
+                // grid line while calling at different stops -- which the
+                // edge-keyed parallel plan cannot see, because it pairs lines
+                // only where they run station-for-station. The corridor plan
+                // keys on heading and intercept instead, which is exact once the
+                // layout is snapped. Same gating as the desktop: the two passes
+                // are alternatives, never both.
+                if (options.SnapToOctilinearGrid)
+                {
+                    ApplyCorridorLanes(rendered, options);
+                }
+                else
+                {
+                    ApplyParallelCorridorOffsets(rendered, options);
+                }
             }
 
             return rendered;

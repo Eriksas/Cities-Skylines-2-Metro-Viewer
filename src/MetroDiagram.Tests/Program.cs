@@ -90,6 +90,7 @@ public static readonly List<(string Name, Action Test)> tests =
     ("plain stops are lifted out of bends, interchanges are not", PlainStopsAreLiftedOutOfBendsInterchangesAreNot),
     ("snapped layout stays clear of the header banner", SnappedLayoutStaysClearOfTheHeaderBanner),
     ("corridor lanes stop lines drawing over each other", CorridorLanesStopLinesDrawingOverEachOther),
+    ("in-game corridor lanes ship with the snap that needs them", InGameCorridorLanesShipWithTheSnapThatNeedsThem),
     ("portable snapshot is immutable and revision ignores export time", PortableSnapshotIsImmutableAndRevisionIgnoresExportTime),
     ("portable snapshot JSON preserves the exporter schema", PortableSnapshotJsonPreservesExporterSchema),
     ("portable geographic renderer matches desktop route semantics", PortableGeographicRendererMatchesDesktopRouteSemantics),
@@ -7085,6 +7086,117 @@ static void CorridorLanesStopLinesDrawingOverEachOther()
     // Halved because every overlapping pair is counted from both sides.
     double share = total > 0 ? 100 * overlapping / 2 / total : 0;
     Assert(share < 8, $"{share:F1}% of stroke length has two different lines drawn on top of each other.");
+}
+
+static void InGameCorridorLanesShipWithTheSnapThatNeedsThem()
+{
+    // The in-game profile turns the octilinear snap on, and snapping is what
+    // turns "nearly parallel" into "exactly collinear": two lines land on one
+    // grid line and one is drawn underneath the other. The desktop never saw
+    // this because the snap and the lanes landed together. The engine took the
+    // snap alone, and the profile switched it on two commits before the 0.1.0
+    // release -- measured over the real corpus, that doubled 37.5% of stroke
+    // length on 安岭市 and 37.6% on 肇庆.
+    //
+    // This test exists so the two can never be separated again: it fails if the
+    // snap is ever on while the lanes are not doing their job.
+    string samplePath = Path.Combine(FindRepositoryRoot(), "samples", "sample-metro-large-network.json");
+    MetroNetworkSnapshot snapshot = MetroNetworkSnapshotAdapter.FromDocument(
+        MetroJsonLoader.LoadFromFile(samplePath).Document!);
+
+    double withSnap = PortableCollinearOverlapShare(snapshot, true);
+    double onHeading = PortableExactlyOnHeadingShare(snapshot, true);
+
+    // Collinearity is only possible once the layout is on the grid, so a render
+    // that is not snapped cannot fail the overlap check for the right reason.
+    Assert(onHeading > 90,
+        $"Only {onHeading:F1}% of in-game segments are on a compass heading, so the snap is not running and this "
+        + "test cannot see the collinearity it exists to catch.");
+    Assert(withSnap < 2,
+        $"{withSnap:F1}% of in-game stroke length has two different lines drawn along the same centreline. "
+        + "The snap is on; the corridor lanes that answer it are not working.");
+}
+
+/// <summary>
+/// Share of in-game stroke length drawn over another line. Keyed on the stroke
+/// colour rather than the family, because a line and its same-colour branch
+/// ride one lane by design -- it is two different colours sharing a centreline
+/// that reads as a mistake.
+/// </summary>
+static double PortableCollinearOverlapShare(MetroNetworkSnapshot snapshot, bool snapToOctilinearGrid)
+{
+    PortableRenderOptions options = PortableRenderProfiles.CreateInGameSchematic(true, false);
+    options.SnapToOctilinearGrid = snapToOctilinearGrid;
+    XDocument xml = XDocument.Parse(new PortableMetroSvgRenderer().Render(snapshot, options).Svg);
+
+    List<(string Lane, (double X, double Y) A, (double X, double Y) B)> segments = [];
+    double stroke = 0;
+    foreach (XElement route in GetRouteElements(xml))
+    {
+        string lane = ((string?)route.Attribute("stroke") ?? "?").ToUpperInvariant();
+        stroke = Math.Max(stroke, double.Parse(
+            (string?)route.Attribute("stroke-width") ?? "0", CultureInfo.InvariantCulture));
+        List<(double X, double Y)> points = SplitPoints(route.RouteLayoutPoints()).ToList();
+        for (int i = 1; i < points.Count; i++)
+        {
+            if (Distance(points[i - 1], points[i]) >= 4)
+            {
+                segments.Add((lane, points[i - 1], points[i]));
+            }
+        }
+    }
+
+    Assert(stroke > 0, "Could not read the in-game route stroke width.");
+
+    double overlapping = 0;
+    double total = segments.Sum(segment => Distance(segment.A, segment.B));
+    foreach ((string lane, (double X, double Y) a, (double X, double Y) b) in segments)
+    {
+        foreach ((string otherLane, (double X, double Y) c, (double X, double Y) d) in segments)
+        {
+            if (lane == otherLane)
+            {
+                continue;
+            }
+
+            overlapping += CollinearOverlap(a, b, c, d, stroke * 0.95);
+        }
+    }
+
+    // Halved because every overlapping pair is counted from both sides.
+    return total > 0 ? 100 * overlapping / 2 / total : 0;
+}
+
+/// <summary>Share of in-game drawn segments within a degree of a 45-degree multiple.</summary>
+static double PortableExactlyOnHeadingShare(MetroNetworkSnapshot snapshot, bool snapToOctilinearGrid)
+{
+    PortableRenderOptions options = PortableRenderProfiles.CreateInGameSchematic(true, false);
+    options.SnapToOctilinearGrid = snapToOctilinearGrid;
+    XDocument xml = XDocument.Parse(new PortableMetroSvgRenderer().Render(snapshot, options).Svg);
+
+    int total = 0;
+    int aligned = 0;
+    foreach (XElement route in GetRouteElements(xml))
+    {
+        List<(double X, double Y)> points = SplitPoints(route.RouteLayoutPoints()).ToList();
+        for (int i = 1; i < points.Count; i++)
+        {
+            if (Distance(points[i - 1], points[i]) < 4)
+            {
+                continue;
+            }
+
+            double degrees = Math.Atan2(points[i].Y - points[i - 1].Y, points[i].X - points[i - 1].X) * 180 / Math.PI;
+            double offGrid = Math.Abs(((degrees % 45) + 45) % 45);
+            total++;
+            if (Math.Min(offGrid, 45 - offGrid) <= 1)
+            {
+                aligned++;
+            }
+        }
+    }
+
+    return total > 0 ? 100.0 * aligned / total : 0;
 }
 
 /// <summary>Share of drawn segments whose bearing is within a degree of a 45-degree multiple.</summary>
