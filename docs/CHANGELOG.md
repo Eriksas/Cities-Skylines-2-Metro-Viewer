@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Viewer
+
+- Added a **Station names** panel for stations the game never named. It lists
+  them line by line beside the map, rings the current one, and saves names to
+  the layout sidecar. The export file is not touched.
+- Names follow their station by world position, so they survive reloading the
+  city, which gives every station a new id.
+
 ### Rendering
 
 - Removed the `schematic-v2` layout mode. `schematic-map` is built on the same

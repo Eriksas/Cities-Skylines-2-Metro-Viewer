@@ -959,6 +959,7 @@ public sealed partial class MetroSvgRenderer
             })
             .ToList();
 
+        IReadOnlyDictionary<string, string> playerNames = StationNames.Resolve(stations, options.LayoutOverrides);
         List<LabelRequest> labelRequests = [];
         for (int i = 0; i < stations.Count; i++)
         {
@@ -977,7 +978,7 @@ public sealed partial class MetroSvgRenderer
             // the virtual-transfer heuristic, route chains -- has already run on
             // the exported name, so a rename cannot change what the map says
             // about the network.
-            string? renamed = ResolveStationNameOverride(station.Id!, options.LayoutOverrides);
+            string? renamed = playerNames.GetValueOrDefault(station.Id!);
             string name = renamed
                 ?? (string.IsNullOrWhiteSpace(station.Name) ? station.Id! : station.Name!);
             bool isTerminal = terminalStationIds.Contains(station.Id!);
@@ -1023,25 +1024,6 @@ public sealed partial class MetroSvgRenderer
         }
 
         return placedLabels;
-    }
-
-    /// <summary>
-    /// The name the player gave this station, or null to keep the exported one.
-    /// A blank override is not a rename to nothing -- it is an unfinished edit,
-    /// and falling back keeps the map labelled while the player works through
-    /// the list.
-    /// </summary>
-    private static string? ResolveStationNameOverride(string stationId, LayoutOverrideDocument? overrides)
-    {
-        if (overrides?.Names.TryGetValue(stationId, out StationNameOverride? nameOverride) != true
-            || nameOverride is null
-            || !nameOverride.Enabled
-            || string.IsNullOrWhiteSpace(nameOverride.Name))
-        {
-            return null;
-        }
-
-        return nameOverride.Name!.Trim();
     }
 
     private static bool IsLabelHiddenByOverride(string stationId, LayoutOverrideDocument? overrides)

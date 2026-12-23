@@ -18,6 +18,8 @@ public partial class MainWindow
         }
 
         _mapElementsPanelOpen = true;
+        _stationNamesPanelOpen = false;
+        RefreshStationNames();
         _suppressUiEvents = true;
         try
         {
