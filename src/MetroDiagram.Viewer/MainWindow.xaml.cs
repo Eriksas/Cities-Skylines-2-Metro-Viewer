@@ -161,6 +161,12 @@ public partial class MainWindow : Window
                         SelectManualEditIcon(iconId);
                     }
                     break;
+                case "stationPickedForNaming":
+                    if (!string.IsNullOrWhiteSpace(stationId))
+                    {
+                        PickStationForNaming(stationId);
+                    }
+                    break;
                 case "selectionCleared":
                     ClearManualEditSelection();
                     break;
@@ -533,6 +539,12 @@ public partial class MainWindow : Window
         if (!_uiReady || _suppressUiEvents)
         {
             return;
+        }
+
+        if (ManualEditCheckBox.IsChecked == true && _stationNamesPanelOpen)
+        {
+            _stationNamesPanelOpen = false;
+            RefreshStationNames();
         }
 
         if (!string.IsNullOrWhiteSpace(_currentSvg))
@@ -1298,6 +1310,7 @@ public partial class MainWindow : Window
 
             ClearManualEditSelection();
             UpdateManualEditButtons();
+            RefreshStationNames();
             SetStatus(T("OverridesCleared"));
             RenderPreview();
         }
@@ -1598,6 +1611,7 @@ public partial class MainWindow : Window
                 ManualEditCheckBox.IsChecked = false;
                 MultiSelectCheckBox.IsChecked = false;
                 _mapElementsPanelOpen = false;
+                _stationNamesPanelOpen = false;
             }
         }
         finally
@@ -1605,7 +1619,9 @@ public partial class MainWindow : Window
             _suppressUiEvents = false;
         }
 
+        _highlightedStationNameId = null;
         UpdateManualEditButtons();
+        RefreshStationNames();
     }
 
     private void UpdateManualEditButtons()
@@ -1743,6 +1759,7 @@ public partial class MainWindow : Window
 
         RenderPreview();
         UpdateManualEditButtons();
+        RefreshStationNames();
         SetStatus(statusText);
     }
 
@@ -1760,6 +1777,12 @@ public partial class MainWindow : Window
     {
         if (_document is null
             || (System.Windows.Input.Keyboard.Modifiers & System.Windows.Input.ModifierKeys.Control) != System.Windows.Input.ModifierKeys.Control)
+        {
+            return;
+        }
+
+        // Halfway through typing a station name, Ctrl+Z means the typing.
+        if (System.Windows.Input.Keyboard.FocusedElement is TextBox { DataContext: StationNameRow { IsUnsaved: true } })
         {
             return;
         }
@@ -1938,9 +1961,9 @@ public partial class MainWindow : Window
 
     private string GetStationDisplayName(string stationId)
     {
-        string? name = _document?.Network?.Stations?
-            .FirstOrDefault(station => string.Equals(station.Id, stationId, StringComparison.Ordinal))
-            ?.Name;
+        List<MetroStation> stations = _document?.Network?.Stations ?? [];
+        string? name = StationNames.Resolve(stations, _layoutOverrides).GetValueOrDefault(stationId)
+            ?? stations.FirstOrDefault(station => string.Equals(station.Id, stationId, StringComparison.Ordinal))?.Name;
         return string.IsNullOrWhiteSpace(name) ? stationId : name!;
     }
 
@@ -2041,7 +2064,8 @@ public partial class MainWindow : Window
             MultiSelectCheckBox.IsChecked == true,
             selectedForHighlight,
             _lastPreviewScrollX,
-            _lastPreviewScrollY);
+            _lastPreviewScrollY,
+            _stationNamesPanelOpen ? BuildStationNamingScript(_highlightedStationNameId) : string.Empty);
         if (_previewBrowserReady && PreviewBrowser.CoreWebView2 is not null)
         {
             PreviewBrowser.CoreWebView2.NavigateToString(_pendingPreviewHtml);
@@ -2072,7 +2096,8 @@ public partial class MainWindow : Window
         bool multiSelectEnabled,
         IReadOnlyList<string> selectedStationIds,
         double restoreScrollX,
-        double restoreScrollY)
+        double restoreScrollY,
+        string stationNamingScript)
     {
         SvgPixelSize svgSize = ReadSvgPixelSize(svg);
         bool fitPage = string.Equals(previewZoom, "fit-page", StringComparison.Ordinal);
@@ -2127,6 +2152,7 @@ public partial class MainWindow : Window
             "  </style>",
             previewScript,
             manualEditScript,
+            stationNamingScript,
             "</head>",
             "<body>",
             "<div id=\"preview-frame\" class=\"preview-frame\">",
@@ -3306,6 +3332,10 @@ public partial class MainWindow : Window
         AddIconButton.Content = T("AddMapElement");
         DeleteIconButton.Content = T("DeleteMapElement");
         MapElementsHeader.Text = T("MapElements");
+        StationNamesHeader.Text = T("StationNames");
+        StationNamesHelpTextBlock.Text = T("StationNamesHelp");
+        StationNamesFilterCheckBox.Content = T("StationNamesFilter");
+        CloseStationNamesButton.Content = T("CloseMapElements");
         CloseMapElementsButton.Content = T("CloseMapElements");
         MapElementTitleLabel.Text = T("MapElementTitle");
         MapElementTextLabel.Text = T("MapElementText");
@@ -3319,6 +3349,7 @@ public partial class MainWindow : Window
         ClearOverridesButton.Content = T("ClearOverrides");
         OpenOverridesButton.Content = T("OpenOverrides");
         UpdateManualEditButtons();
+        RefreshStationNames();
         WidthLabelTextBlock.Text = T("Width");
         HeightLabelTextBlock.Text = T("Height");
         LegendLabelTextBlock.Text = T("Legend");
@@ -3530,6 +3561,18 @@ public partial class MainWindow : Window
     private void ClearError()
     {
         ErrorTextBlock.Text = string.Empty;
+    }
+
+    protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
+    {
+        // Closing the window does not move focus, so a name still being typed
+        // would otherwise be lost.
+        if (System.Windows.Input.Keyboard.FocusedElement is TextBox { DataContext: StationNameRow row })
+        {
+            SaveStationName(row);
+        }
+
+        base.OnClosing(e);
     }
 
     protected override void OnClosed(EventArgs e)

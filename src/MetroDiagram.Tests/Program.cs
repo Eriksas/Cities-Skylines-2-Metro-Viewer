@@ -90,6 +90,9 @@ public static readonly List<(string Name, Action Test)> tests =
     ("plain stops are lifted out of bends, interchanges are not", PlainStopsAreLiftedOutOfBendsInterchangesAreNot),
     ("snapped layout stays clear of the header banner", SnappedLayoutStaysClearOfTheHeaderBanner),
     ("corridor lanes stop lines drawing over each other", CorridorLanesStopLinesDrawingOverEachOther),
+    ("renaming a station changes its label and nothing else", RenamingAStationChangesItsLabelAndNothingElse),
+    ("station names survive the game handing out new ids", StationNamesSurviveTheGameHandingOutNewIds),
+    ("station name list follows the lines and finds unnamed stops", StationNameListFollowsTheLinesAndFindsUnnamedStops),
     ("in-game corridor lanes ship with the snap that needs them", InGameCorridorLanesShipWithTheSnapThatNeedsThem),
     ("octilinear snap never puts two stations on one spot", OctilinearSnapNeverPutsTwoStationsOnOneSpot),
     ("corridor lanes separate lines only where they run together", CorridorLanesSeparateLinesOnlyWhereTheyRunTogether),
@@ -7553,6 +7556,171 @@ static double PortableExactlyOnHeadingShare(MetroNetworkSnapshot snapshot, bool 
     }
 
     return total > 0 ? 100.0 * aligned / total : 0;
+}
+
+static void RenamingAStationChangesItsLabelAndNothingElse()
+{
+    // Most CS2 stations keep their prefab's name, so a real city exports a
+    // dozen stops all called 现代地铁站 and the map stops working as a map:
+    // measured across four real cities, 35-72% of drawn labels are repeated
+    // asset defaults, and 安岭市 draws 32 stations under 7 distinct names. The
+    // sidecar could already move a label, drag a segment and add an icon, but
+    // not fix the one thing that makes those maps unreadable.
+    string samplePath = Path.Combine(FindRepositoryRoot(), "samples", "sample-metro-small.json");
+    MetroExportDocument document = MetroJsonLoader.LoadFromFile(samplePath).Document!;
+
+    // Give one stop the game's default name, the way an unrenamed station
+    // arrives, and leave a second untouched as a control.
+    MetroStation defaulted = document.Network!.Stations!.Single(station => station.Id == "station_market");
+    defaulted.Name = "现代地铁站";
+
+    string plain = new MetroSvgRenderer().Render(document, new SvgRenderOptions()).Svg;
+    Assert(plain.Contains("现代地铁站"), "Premise failed: the default name was not drawn at all.");
+
+    LayoutOverrideDocument overrides = new LayoutOverrideDocument();
+    Assert(StationNames.Set(overrides, document.Network!.Stations!, "station_market", "市场街站"), "Naming a station reported no change.");
+    string renamed = new MetroSvgRenderer().Render(
+        document, new SvgRenderOptions { LayoutOverrides = overrides }).Svg;
+
+    Assert(renamed.Contains("市场街站"), "The station's new name was not drawn.");
+    Assert(!renamed.Contains("现代地铁站"), "The default name was still drawn after the rename.");
+    Assert(renamed.Contains("Central"), "Renaming one station dropped another station's label.");
+
+    // A renamed stop is a named stop. If it still counted as generic it would
+    // be the first label dropped when the map crowds, which would undo the
+    // rename exactly where the player needed it.
+    SvgRenderOptions hideGeneric = new SvgRenderOptions { HideGenericStationLabels = true };
+    Assert(!new MetroSvgRenderer().Render(document, hideGeneric).Svg.Contains("现代地铁站"),
+        "Premise failed: HideGenericStationLabels did not drop the default name.");
+    Assert(new MetroSvgRenderer().Render(
+            document,
+            new SvgRenderOptions { HideGenericStationLabels = true, LayoutOverrides = overrides })
+        .Svg.Contains("市场街站"),
+        "HideGenericStationLabels dropped a station the player had named.");
+
+    // The rename is display-only: it must not move anything or change what the
+    // map asserts about the network. Station geometry is the observable part of
+    // that, and it has to be byte-identical.
+    Assert(StationMarkupOf(plain) == StationMarkupOf(renamed),
+        "Renaming a station changed the drawn network, not just the label.");
+}
+
+static void StationNamesSurviveTheGameHandingOutNewIds()
+{
+    // The game renumbers its entities on every load: 19 of 24 consecutive real
+    // exports share no station id at all, with every station where it was.
+    MetroExportDocument Export(string idSuffix, params (string Id, double X, double Z)[] stops) => new()
+    {
+        Network = new MetroNetwork
+        {
+            Stations = stops.Select(stop => new MetroStation
+            {
+                Id = stop.Id + idSuffix,
+                Name = "现代地铁站",
+                Position = new MetroPosition { X = stop.X, Z = stop.Z },
+                Lines = ["line"]
+            }).ToList(),
+            Lines = [new MetroLine { Id = "line", Name = "1号线", Color = "#C02323", Stops = stops.Select(stop => stop.Id + idSuffix).ToList() }]
+        }
+    };
+
+    MetroExportDocument before = Export("_1", ("a", 0, 0), ("b", 30, 0), ("c", 2000, 0));
+    LayoutOverrideDocument overrides = new();
+    StationNames.Set(overrides, before.Network!.Stations!, "a_1", "东站");
+    StationNames.Set(overrides, before.Network!.Stations!, "b_1", "西站");
+
+    // Reloaded, and "b" rebuilt 14 m towards "a" -- which puts it within reach of
+    // both names. Each has to end up on its own station all the same.
+    MetroExportDocument after = Export("_2", ("a", 0, 0), ("b", 16, 0), ("c", 2000, 0));
+    string svg = new MetroSvgRenderer().Render(after, new SvgRenderOptions { LayoutOverrides = overrides }).Svg;
+    string LabelOf(string stationId) => XDocument.Parse(svg).Descendants()
+        .Single(element => (string?)element.Attribute("class") == "station-label"
+            && (string?)element.Attribute("data-station-id") == stationId).Value;
+    Assert(LabelOf("a_2") == "东站", $"Station a came back as {LabelOf("a_2")}.");
+    Assert(LabelOf("b_2") == "西站", $"Station b came back as {LabelOf("b_2")}.");
+    Assert(LabelOf("c_2") == "现代地铁站", "A name landed on a station nobody named.");
+
+    // Round-trips through the file, and is edited in place rather than doubled up.
+    string path = Path.Combine(Path.GetTempPath(), $"station-names-{Guid.NewGuid():N}.json");
+    try
+    {
+        LayoutOverrideLoader.SaveToFile(path, overrides);
+        LayoutOverrideDocument loaded = LayoutOverrideLoader.LoadFromFile(path);
+        Assert(StationNames.Set(loaded, after.Network!.Stations!, "a_2", "新东站"), "Renaming after a reload changed nothing.");
+        Assert(loaded.Names.Count == 2 && StationNames.Resolve(after.Network!.Stations!, loaded)["a_2"] == "新东站",
+            "Renaming after a reload left the old name behind.");
+
+        // metro-export.json is overwritten by whichever city exported last.
+        // Another city must neither show these names nor throw them away.
+        MetroExportDocument otherCity = Export("_9", ("x", 90000, 0), ("y", 91000, 0));
+        Assert(StationNames.Resolve(otherCity.Network!.Stations!, loaded).Count == 0, "Another city picked up this city's names.");
+        StationNames.Set(loaded, otherCity.Network!.Stations!, "x_9", "别的城市");
+        Assert(StationNames.Resolve(after.Network!.Stations!, loaded).Count == 2, "Naming a stop in another city lost this city's names.");
+
+        Assert(StationNames.Set(loaded, after.Network!.Stations!, "a_2", " "), "Clearing a name reported no change.");
+        Assert(!StationNames.Resolve(after.Network!.Stations!, loaded).ContainsKey("a_2"), "A cleared name is still applied.");
+        Assert(!StationNames.Set(loaded, after.Network!.Stations!, "a_2", ""), "Clearing a name twice reported a change.");
+    }
+    finally
+    {
+        File.Delete(path);
+    }
+}
+
+static void StationNameListFollowsTheLinesAndFindsUnnamedStops()
+{
+    MetroStation Stop(string id, string name, double x) => new() { Id = id, Name = name, Position = new MetroPosition { X = x, Z = 0 } };
+    MetroExportDocument document = new()
+    {
+        Network = new MetroNetwork
+        {
+            Stations =
+            [
+                Stop("road3", "两车道道路", 300), Stop("named", "市政府站", 100), Stop("pair2", "区政府站", 600), Stop("road1", "两车道道路", 200),
+                Stop("asset", "现代地铁站", 400), Stop("road2", "两车道道路", 250), Stop("pair1", "区政府站", 500), Stop("rail", "城际出口", 900)
+            ],
+            Lines =
+            [
+                new MetroLine { Id = "r", Name = "城际 1 号线", Mode = "train", Stops = ["rail", "named"] },
+                new MetroLine { Id = "1", Name = "1号线", Stops = ["named", "road1", "road2", "road3"] },
+                new MetroLine { Id = "2", Name = "2号线", Stops = ["asset", "road2", "pair1", "pair2"] }
+            ]
+        }
+    };
+
+    IReadOnlyList<StationNameEntry> list = StationNames.List(document, null);
+    string order = string.Join(",", list.Select(entry => entry.StationId));
+    Assert(order == "named,road1,road2,road3,asset,pair1,pair2", $"The list does not follow the lines: {order}.");
+    Assert(string.Join(",", list.Single(entry => entry.StationId == "road2").Lines) == "1号线,2号线", "An interchange does not list both its lines.");
+
+    // Three of a name is a default even when it is in nobody's list of defaults.
+    // Two is how players mark a transfer between separate buildings.
+    string unnamed = string.Join(",", list.Where(entry => entry.NeedsName).Select(entry => entry.StationId));
+    Assert(unnamed == "road1,road2,road3,asset", $"Wrong stations reported as unnamed: {unnamed}.");
+
+    HashSet<string> drawn = XDocument.Parse(new MetroSvgRenderer().Render(document, new SvgRenderOptions()).Svg)
+        .Descendants()
+        .Select(element => (string?)element.Attribute("data-station-id"))
+        .Where(id => id is not null)
+        .ToHashSet()!;
+    Assert(drawn.SetEquals(list.Select(entry => entry.StationId)), "The list and the map do not show the same stations.");
+}
+
+/// <summary>
+/// Every station marker, which carries position, radius and interchange state.
+/// Deliberately not the labels: "station" as a whole class token, so
+/// <c>station interchange</c> is in and <c>station-label</c> is out.
+/// </summary>
+static string StationMarkupOf(string svg)
+{
+    return string.Join(
+        "\n",
+        XDocument.Parse(svg)
+            .Descendants()
+            .Where(element => (((string?)element.Attribute("class")) ?? string.Empty)
+                .Split(' ')
+                .Contains("station"))
+            .Select(element => element.ToString()));
 }
 
 /// <summary>Share of drawn segments whose bearing is within a degree of a 45-degree multiple.</summary>

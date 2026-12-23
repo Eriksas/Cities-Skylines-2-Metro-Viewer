@@ -120,6 +120,21 @@ Use `Align H` or `Align V` after selecting a station or segment:
 These controls are intended for small cartographic corrections such as making a
 nearly horizontal or vertical route segment read cleanly.
 
+To name stations the game never named:
+
+1. Click the top-level `Station names` button. The number on it is how many
+   stations still have the game's default name.
+2. Type a name and press Enter to move to the next stop. The list follows the
+   lines, and the current stop is ringed on the map. Clicking a station on the
+   map jumps to its row instead.
+3. Empty the box to go back to the game's name. `Esc` drops what you are typing;
+   `Undo` takes back the last saved name.
+
+Only the map changes. Names are stored in the layout sidecar together with the
+station's world position, because the game gives stations new ids every time a
+save is loaded. Exporting again to the same `metro-export.json` keeps them. A
+snapshot under `exports\` has a sidecar of its own and starts without names.
+
 To add or edit a map element:
 
 1. Open a JSON export.
@@ -153,7 +168,8 @@ Useful manual-edit buttons:
 
 - `Hide Label` / `Show Label`: hide or restore the selected station label.
 - `Reset Selected`: remove the selected station, label, or icon edit.
-- `Clear Edits`: remove all station, label, segment, and icon edits for the current JSON.
+- `Clear Edits`: remove all station, label, segment, and icon edits, and all
+  station names, for the current JSON.
 - `Open Edit File`: open or create the sidecar file in the system editor.
 
 The Viewer saves these adjustments to the sibling layout override sidecar:

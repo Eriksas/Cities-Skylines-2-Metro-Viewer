@@ -991,6 +991,7 @@ public sealed partial class MetroSvgRenderer
             })
             .ToList();
 
+        IReadOnlyDictionary<string, string> playerNames = StationNames.Resolve(stations, options.LayoutOverrides);
         List<LabelRequest> labelRequests = [];
         for (int i = 0; i < stations.Count; i++)
         {
@@ -1005,10 +1006,20 @@ public sealed partial class MetroSvgRenderer
                 continue;
             }
 
-            string name = string.IsNullOrWhiteSpace(station.Name) ? station.Id! : station.Name!;
+            // Display only. Everything above this line -- interchange grouping,
+            // the virtual-transfer heuristic, route chains -- has already run on
+            // the exported name, so a rename cannot change what the map says
+            // about the network.
+            string? renamed = playerNames.GetValueOrDefault(station.Id!);
+            string name = renamed
+                ?? (string.IsNullOrWhiteSpace(station.Name) ? station.Id! : station.Name!);
             bool isTerminal = terminalStationIds.Contains(station.Id!);
             bool isInterchange = IsInterchange(station);
-            bool isGenericName = StationLabelClassifier.IsGenericOrFallbackName(name, station.Id);
+            // A station the player has named is named, whatever the game called
+            // it: it must not be dropped by HideGenericStationLabels or demoted
+            // in the crowding order, or renaming would not fix the map.
+            bool isGenericName = renamed is null
+                && StationLabelClassifier.IsGenericOrFallbackName(name, station.Id);
             bool isProtected = isInterchange && options.AlwaysShowInterchanges || isTerminal && options.AlwaysShowTerminals;
             if (options.HideGenericStationLabels && isGenericName && !isProtected)
             {

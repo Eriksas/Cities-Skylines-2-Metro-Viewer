@@ -140,7 +140,7 @@ public sealed partial class MetroSvgRenderer
             .ToList();
     }
 
-    private static bool IsIntercityLine(MetroLine line)
+    internal static bool IsIntercityLine(MetroLine line)
     {
         return string.Equals(line.Mode, "train", StringComparison.OrdinalIgnoreCase);
     }
