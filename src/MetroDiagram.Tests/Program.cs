@@ -98,6 +98,11 @@ public static readonly List<(string Name, Action Test)> tests =
     ("plain stops slide off corners and interchanges do not", PlainStopsSlideOffCornersAndInterchangesDoNot),
     ("a loop line closes at the station it starts from", ALoopLineClosesAtTheStationItStartsFrom),
     ("both renderers keep every line on every station it serves", BothRenderersKeepEveryLineOnEveryStationItServes),
+    ("a line's names stay on one side of it", ALinesNamesStayOnOneSideOfIt),
+    ("a name is not put across another line from its station", ANameIsNotPutAcrossAnotherLineFromItsStation),
+    ("names are left out only when they cannot be read", NamesAreLeftOutOnlyWhenTheyCannotBeRead),
+    ("a label side the user picked is kept", ALabelSideTheUserPickedIsKept),
+    ("both renderers keep names readable", BothRenderersKeepNamesReadable),
     ("portable snapshot is immutable and revision ignores export time", PortableSnapshotIsImmutableAndRevisionIgnoresExportTime),
     ("portable snapshot JSON preserves the exporter schema", PortableSnapshotJsonPreservesExporterSchema),
     ("portable geographic renderer matches desktop route semantics", PortableGeographicRendererMatchesDesktopRouteSemantics),
@@ -4088,7 +4093,7 @@ static void PortableLabelsUseCollisionAwareCandidatePositions()
     Assert(positions.All(position => candidates.Contains(position, StringComparer.Ordinal)), "Portable labels emitted an unknown candidate position.");
     Assert(positions.Any(position => !string.Equals(position, "right", StringComparison.Ordinal)),
         $"Portable labels still used the legacy fixed right-side placement: {string.Join(", ", positions)}.");
-    Assert(labels.All(label => label.Attribute("data-label-overlap-area") is not null), "Portable labels did not expose overlap diagnostics.");
+    AssertNamesAreReadable(xml, "portable labels");
     AssertValidSvg(xml, "portable collision-aware label SVG");
 }
 
@@ -7250,6 +7255,144 @@ static void ALoopLineClosesAtTheStationItStartsFrom()
             Assert(path[0].Equals(path[path.Count - 1]), $"The loop starts at {path[0].X:F1},{path[0].Y:F1} and ends at {path[path.Count - 1].X:F1},{path[path.Count - 1].Y:F1}.");
             Assert(Math.Abs(path[0].X - station.X) + Math.Abs(path[0].Y - station.Y) < 0.01, "The loop does not close at its station.");
         }
+    }
+}
+
+/// <summary>Places 60x16 names round 12-wide stations, with 10-wide lines, and returns the slot names.</summary>
+static string[] PlaceTestNames(
+    (double X, double Y)[] stations,
+    int[][] lines,
+    (double X, double Y)[][] paths,
+    bool mayHide = false)
+{
+    List<LabelledStation> labelled = stations.Select(station =>
+    {
+        MapPoint center = new(station.X, station.Y);
+        return new LabelledStation(center, 6, 6, StationLabels.SlotsAround(center, 6, 6, 60, 16, 6), mayHide);
+    }).ToList();
+    return StationLabels.Place(
+            labelled,
+            lines,
+            paths.Select(path => (IReadOnlyList<MapPoint>)path.Select(point => new MapPoint(point.X, point.Y)).ToList()).ToList(),
+            10,
+            new LabelBox(-1000, -1000, 2000, 2000))
+        .Select((slot, i) => slot == StationLabels.Hidden ? "hidden" : labelled[i].Slots[slot].Name)
+        .ToArray();
+}
+
+static void ALinesNamesStayOnOneSideOfIt()
+{
+    // A line running down the sheet, with another alongside the first two stops.
+    // Those two have to go left. Taken one at a time the rest would go right,
+    // which is where a name goes when nothing is in the way.
+    (double X, double Y)[] stops = Enumerable.Range(0, 6).Select(i => (0.0, i * 80.0)).ToArray();
+    string[] placed = PlaceTestNames(stops, [[0, 1, 2, 3, 4, 5]], [stops, [(40, -60), (40, 120), (400, 120)]]);
+    Assert(placed.All(slot => slot == "left"), $"The names wander across their line: {string.Join(", ", placed)}.");
+
+    // "Side" follows the line. Along a diagonal, straight beside it will do.
+    (double X, double Y)[] diagonal = Enumerable.Range(0, 5).Select(i => (i * 70.0, i * 70.0)).ToArray();
+    string[] slanted = PlaceTestNames(diagonal, [[0, 1, 2, 3, 4]], [diagonal]);
+    Assert(slanted.Distinct().Count() == 1, $"Names along a clear diagonal do not line up: {string.Join(", ", slanted)}.");
+}
+
+static void ANameIsNotPutAcrossAnotherLineFromItsStation()
+{
+    // The first stop has another line close on its right; the others have one on
+    // their left. Keeping every name on the right would mean putting the first beyond
+    // the line next door, where it reads as one of that line's stops.
+    (double X, double Y)[] stops = [(0, 0), (0, 80), (0, 160)];
+    string[] placed = PlaceTestNames(stops, [[0, 1, 2]], [stops, [(14, -100), (14, 30)], [(-40, 60), (-40, 200)]]);
+    Assert(placed[1].Contains("right"), $"The second name is not held to the right, so this tests nothing: {placed[1]}.");
+    Assert(placed[0].Contains("left"), $"A name was put on the far side of the line next door: {placed[0]}.");
+}
+
+static void NamesAreLeftOutOnlyWhenTheyCannotBeRead()
+{
+    // Lines on every side: every place a name could go has one behind it. It can
+    // still be read there, so it stays.
+    (double X, double Y)[][] grid = Enumerable.Range(-12, 25)
+        .SelectMany(i => new (double X, double Y)[][] { [(-200, i * 12), (200, i * 12)], [(i * 12, -200), (i * 12, 200)] })
+        .ToArray();
+    Assert(PlaceTestNames([(0, 0)], [[0]], grid, mayHide: true)[0] != "hidden", "A name was left out because of the lines behind it.");
+
+    // Forty stations in a tight block. There is not room for forty names, and the
+    // ones that may not be left out have to stay regardless.
+    (double X, double Y)[] block = Enumerable.Range(0, 40).Select(i => ((i % 8) * 20.0, (i / 8) * 20.0)).ToArray();
+    int[] order = Enumerable.Range(0, 40).ToArray();
+    Assert(PlaceTestNames(block, [order], [block], mayHide: true).Contains("hidden"), "Forty names were piled into the space of a few.");
+    Assert(!PlaceTestNames(block, [order], [block]).Contains("hidden"), "A name that has to be shown was left out.");
+}
+
+static void ALabelSideTheUserPickedIsKept()
+{
+    MetroExportDocument document = MetroJsonLoader.LoadFromFile(
+        Path.Combine(FindRepositoryRoot(), "samples", "sample-metro-large-network.json")).Document!;
+    foreach (string side in new[] { "left", "right", "top", "bottom" })
+    {
+        LayoutOverrideDocument overrides = new();
+        overrides.Labels["large_central"] = new LabelLayoutOverride { Position = side };
+        XDocument xml = XDocument.Parse(new MetroSvgRenderer().Render(
+            document, new SvgRenderOptions { LayoutMode = SvgLayoutMode.SchematicBeta, LayoutOverrides = overrides }).Svg);
+        string? drawn = (string?)xml.Descendants()
+            .Single(element => (string?)element.Attribute("class") == "station-label"
+                && (string?)element.Attribute("data-station-id") == "large_central")
+            .Attribute("data-label-position");
+        Assert(drawn == side, $"The user put the name on the {side} and it was drawn {drawn}.");
+        AssertNamesAreReadable(xml, $"beta with one name fixed on the {side}", stationsToo: false);
+    }
+}
+
+/// <summary>No name covers another name, nor a station unless the user put it there.</summary>
+static void AssertNamesAreReadable(XDocument xml, string context, bool stationsToo = true)
+{
+    double Number(XElement element, string attribute) => double.Parse((string)element.Attribute(attribute)!, CultureInfo.InvariantCulture);
+    System.Text.RegularExpressions.Match styled = System.Text.RegularExpressions.Regex.Match(
+        xml.ToString(), @"\.station-label\s*\{\s*font:\s*600\s*([0-9.]+)px");
+    List<(string Text, double Left, double Top, double Right, double Bottom)> names = xml.Descendants()
+        .Where(element => (string?)element.Attribute("class") == "station-label")
+        .Select(element =>
+        {
+            double size = styled.Success ? double.Parse(styled.Groups[1].Value, CultureInfo.InvariantCulture) : Number(element, "font-size");
+            double width = element.Value.Sum(character => character > 127 ? 1.0 : 0.55) * size;
+            double x = Number(element, "x");
+            double left = (string?)element.Attribute("text-anchor") switch { "middle" => x - (width / 2), "end" => x - width, _ => x };
+            return (element.Value, left, Number(element, "y") - (size * 0.8), left + width, Number(element, "y"));
+        })
+        .ToList();
+    for (int i = 0; i < names.Count; i++)
+    {
+        for (int j = i + 1; j < names.Count; j++)
+        {
+            Assert(Math.Min(names[i].Right, names[j].Right) - Math.Max(names[i].Left, names[j].Left) < 1
+                || Math.Min(names[i].Bottom, names[j].Bottom) - Math.Max(names[i].Top, names[j].Top) < 1,
+                $"{context}: '{names[i].Text}' and '{names[j].Text}' are drawn over each other.");
+        }
+    }
+
+    foreach (XElement station in xml.Descendants().Where(element => stationsToo && element.Name.LocalName == "circle"
+        && ((string?)element.Attribute("class") ?? "").Split(' ').Contains("station")
+        && element.Attribute("data-station-id") is not null))
+    {
+        foreach ((string text, double left, double top, double right, double bottom) in names)
+        {
+            double dx = Math.Max(0, Math.Max(left - Number(station, "cx"), Number(station, "cx") - right));
+            double dy = Math.Max(0, Math.Max(top - Number(station, "cy"), Number(station, "cy") - bottom));
+            Assert(Math.Sqrt((dx * dx) + (dy * dy)) > Number(station, "r") - 1,
+                $"{context}: '{text}' covers the station {(string?)station.Attribute("data-station-id")}.");
+        }
+    }
+}
+
+static void BothRenderersKeepNamesReadable()
+{
+    foreach (string sample in new[] { "sample-metro-large-network", "sample-metro-branch", "sample-metro-interchange", "sample-metro-loop" })
+    {
+        MetroExportDocument document = MetroJsonLoader.LoadFromFile(
+            Path.Combine(FindRepositoryRoot(), "samples", sample + ".json")).Document!;
+        AssertNamesAreReadable(XDocument.Parse(new MetroSvgRenderer().Render(
+            document, new SvgRenderOptions { LayoutMode = SvgLayoutMode.SchematicBeta }).Svg), $"{sample}, desktop");
+        AssertNamesAreReadable(XDocument.Parse(new PortableMetroSvgRenderer().Render(
+            MetroNetworkSnapshotAdapter.FromDocument(document), PortableRenderProfiles.CreateInGameSchematic(true, false)).Svg), $"{sample}, in-game");
     }
 }
 

@@ -44,12 +44,13 @@ namespace MetroDiagram.Engine
             return CorridorLanes.Distance(Center, From) > reach || CorridorLanes.Distance(Center, To) > reach;
         }
 
-        /// <summary>Radius labels have to keep clear of: the marker's own, or a stretched marker's far end.</summary>
-        public double ClearRadius(double radius, double stroke)
+        /// <summary>How far the marker extends each way from its centre, stretched if it has to be.</summary>
+        public (double X, double Y) Reach(double radius, double stroke)
         {
             return NeedsSpan(radius, stroke)
-                ? radius + Math.Max(CorridorLanes.Distance(Center, From), CorridorLanes.Distance(Center, To))
-                : radius;
+                ? (radius + Math.Max(Math.Abs(From.X - Center.X), Math.Abs(To.X - Center.X)),
+                    radius + Math.Max(Math.Abs(From.Y - Center.Y), Math.Abs(To.Y - Center.Y)))
+                : (radius, radius);
         }
     }
 

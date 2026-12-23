@@ -1382,7 +1382,7 @@ namespace MetroDiagram.Engine
 
             if (useSchematicRouteChains)
             {
-                AppendCollisionAwareLabels(svg, options, stations, stationPoints, markers, renderedRoutes, terminalIds, mapFrame);
+                AppendSchematicLabels(svg, options, stations, stationPoints, markers, renderedRoutes, terminalIds, mapFrame);
             }
             else
             {
@@ -1533,7 +1533,7 @@ namespace MetroDiagram.Engine
                         F(mark.End.Y))));
         }
 
-        private static void AppendCollisionAwareLabels(
+        private static void AppendSchematicLabels(
             StringBuilder svg,
             PortableRenderOptions options,
             Dictionary<string, MetroSnapshotStation> stations,
@@ -1543,52 +1543,64 @@ namespace MetroDiagram.Engine
             HashSet<string> terminalIds,
             MapFrame mapFrame)
         {
-            List<Rect2> stationObstacles = stationPoints
+            double fontSize = options.LabelFontSize;
+            double height = fontSize * 1.25;
+            List<LabelRequest> requests = stationPoints
                 .Where(pair => stations.ContainsKey(pair.Key))
-                .Select(pair =>
-                {
-                    MetroSnapshotStation station = stations[pair.Key];
-                    double radius = GetClearRadius(station, markers, terminalIds, options) + 2;
-                    return Rect2.FromCenter(pair.Value, radius * 2, radius * 2);
-                })
+                .Select(pair => CreateLabelRequest(stations[pair.Key], pair.Value, terminalIds))
                 .ToList();
-            List<Segment2> routeObstacles = BuildRouteObstacles(renderedRoutes);
-            List<Rect2> labelBoxes = new List<Rect2>();
-            List<LabelRequest> labelRequests = stationPoints
-                .Where(pair => stations.ContainsKey(pair.Key) && !ShouldHideGeneric(stations[pair.Key].Name, options))
-                .Select((pair, index) => CreateLabelRequest(stations[pair.Key], pair.Value, markers, terminalIds, options, index))
-                .OrderByDescending(request => request.Priority)
-                .ThenBy(request => request.Index)
-                .ToList();
-
-            foreach (LabelRequest request in labelRequests)
+            List<LabelledStation> labelled = requests.Select(request =>
             {
-                LabelPlacement placement = PlaceLabel(
-                    request,
-                    options,
-                    mapFrame,
-                    labelBoxes,
-                    stationObstacles,
-                    routeObstacles);
-                double crowdedThreshold = Math.Max(36, options.LabelFontSize * options.LabelFontSize * 0.35);
-                if (options.HideCrowdedLabels && !request.Important && placement.LabelOverlapArea > crowdedThreshold)
-                {
-                    continue;
-                }
+                double radius = GetStationRadius(request.Station, terminalIds, options);
+                (double reachX, double reachY) = markers.TryGetValue(request.Station.Id, out StationMarker marker)
+                    ? marker.Reach(radius, options.RouteWidth)
+                    : (radius, radius);
+                MapPoint center = new MapPoint(request.Point.X, request.Point.Y);
+                double width = Math.Min(EstimateTextWidth(request.Text, fontSize), Math.Max(mapFrame.Right - mapFrame.Left, 1));
+                return new LabelledStation(
+                    center,
+                    reachX + 1,
+                    reachY + 1,
+                    ShouldHideGeneric(request.Station.Name, options)
+                        ? Array.Empty<LabelSlot>()
+                        : StationLabels.SlotsAround(center, reachX, reachY, width, height, 6),
+                    options.HideCrowdedLabels && !request.Important);
+            }).ToList();
 
-                labelBoxes.Add(placement.Box);
-                svg.Append("<text class=\"station-label\" x=\"").Append(F(placement.X))
-                    .Append("\" y=\"").Append(F(placement.BaselineY)).Append("\" font-family=\"").Append(SvgFontFamily).Append("\" font-size=\"")
-                    .Append(F(options.LabelFontSize)).Append("\" font-weight=\"").Append(request.Important ? "700" : "500");
-                if (placement.Anchor != "start")
+            Dictionary<string, int> indexById = requests
+                .Select((request, index) => (request.Station.Id, index))
+                .ToDictionary(pair => pair.Id, pair => pair.index, StringComparer.Ordinal);
+            int[] chosen = StationLabels.Place(
+                labelled,
+                renderedRoutes
+                    .Select(route => (IReadOnlyList<int>)route.Route.Stops.Where(indexById.ContainsKey).Select(id => indexById[id]).ToList())
+                    .ToList(),
+                renderedRoutes
+                    .Select(route => (IReadOnlyList<MapPoint>)route.Points.Select(point => new MapPoint(point.X, point.Y)).ToList())
+                    .ToList(),
+                options.RouteWidth,
+                new LabelBox(mapFrame.Left, mapFrame.Top, mapFrame.Right, mapFrame.Bottom));
+
+            foreach (int index in Enumerable.Range(0, requests.Count)
+                .Where(index => chosen[index] != StationLabels.Hidden)
+                .OrderByDescending(index => requests[index].Priority))
+            {
+                LabelRequest request = requests[index];
+                LabelSlot slot = labelled[index].Slots[chosen[index]];
+                double x = slot.Anchor == "middle"
+                    ? (slot.Box.Left + slot.Box.Right) / 2
+                    : slot.Anchor == "end" ? slot.Box.Right : slot.Box.Left;
+                svg.Append("<text class=\"station-label\" x=\"").Append(F(x))
+                    .Append("\" y=\"").Append(F(slot.Box.Top + fontSize)).Append("\" font-family=\"").Append(SvgFontFamily).Append("\" font-size=\"")
+                    .Append(F(fontSize)).Append("\" font-weight=\"").Append(request.Important ? "700" : "500");
+                if (slot.Anchor != "start")
                 {
-                    svg.Append("\" text-anchor=\"").Append(placement.Anchor);
+                    svg.Append("\" text-anchor=\"").Append(slot.Anchor);
                 }
 
                 svg.Append("\" data-station-id=\"").Append(Xml(request.Station.Id))
-                    .Append("\" data-label-position=\"").Append(placement.PositionName)
+                    .Append("\" data-label-position=\"").Append(slot.Name)
                     .Append("\" data-label-priority=\"").Append(request.Priority)
-                    .Append("\" data-label-overlap-area=\"").Append(F(placement.LabelOverlapArea))
                     .Append("\" fill=\"#17212b\" paint-order=\"stroke\" stroke=\"#fbfcfd\" stroke-width=\"3\" stroke-linejoin=\"round\">")
                     .Append(Xml(request.Text)).Append("</text>");
             }
@@ -1973,13 +1985,7 @@ namespace MetroDiagram.Engine
             return new MapFrame(left, right, top, bottom);
         }
 
-        private static LabelRequest CreateLabelRequest(
-            MetroSnapshotStation station,
-            Point2 point,
-            Dictionary<string, StationMarker> markers,
-            HashSet<string> terminalIds,
-            PortableRenderOptions options,
-            int index)
+        private static LabelRequest CreateLabelRequest(MetroSnapshotStation station, Point2 point, HashSet<string> terminalIds)
         {
             bool terminal = terminalIds.Contains(station.Id);
             bool generic = IsGenericName(station.Name);
@@ -1988,133 +1994,8 @@ namespace MetroDiagram.Engine
                 station,
                 point,
                 string.IsNullOrWhiteSpace(station.Name) ? station.Id : station.Name,
-                GetClearRadius(station, markers, terminalIds, options),
                 priority,
-                index,
                 station.IsInterchange || terminal);
-        }
-
-        private static LabelPlacement PlaceLabel(
-            LabelRequest request,
-            PortableRenderOptions options,
-            MapFrame frame,
-            List<Rect2> placedLabels,
-            List<Rect2> stationObstacles,
-            List<Segment2> routeObstacles)
-        {
-            double fontSize = options.LabelFontSize;
-            double width = Math.Min(EstimateTextWidth(request.Text, fontSize), Math.Max(frame.Right - frame.Left, 1));
-            double height = fontSize * 1.25;
-            double routeStroke = Math.Max(1, options.RouteWidth);
-
-            // Two rings of candidates: the near ring hugs the station like the
-            // desktop renderer; the far ring (same slots, ~2.2x offset) lets a
-            // label step outward in dense clusters instead of fusing with a
-            // neighbour. Near slots win ties via the index tiebreak, so the far
-            // ring is only used when it actually avoids a collision.
-            List<LabelPlacement> candidates = new List<LabelPlacement>(16);
-            AddCandidateRing(candidates, request, width, height, fontSize, frame, request.StationRadius + 6, "");
-            AddCandidateRing(candidates, request, width, height, fontSize, frame, (request.StationRadius + 6) * 2.2, "-far");
-
-            LabelPlacement best = candidates[0];
-            double bestScore = double.MaxValue;
-            for (int i = 0; i < candidates.Count; i++)
-            {
-                LabelPlacement candidate = candidates[i];
-                double labelOverlapArea = placedLabels.Sum(box => candidate.Box.OverlapArea(box));
-                double stationOverlapArea = stationObstacles.Sum(box => candidate.Box.OverlapArea(box));
-                double routeCoveredLength = routeObstacles.Sum(segment => SegmentLengthInsideRect(segment.A, segment.B, candidate.Box));
-                double score = (labelOverlapArea * 16) + (stationOverlapArea * 8) + (routeCoveredLength * routeStroke * 6) + (i * 0.01);
-                if (score < bestScore)
-                {
-                    best = new LabelPlacement(
-                        candidate.X,
-                        candidate.BaselineY,
-                        candidate.Box,
-                        candidate.PositionName,
-                        labelOverlapArea,
-                        score,
-                        candidate.Anchor);
-                    bestScore = score;
-                }
-            }
-
-            return best;
-        }
-
-        private static void AddCandidateRing(
-            List<LabelPlacement> candidates,
-            LabelRequest request,
-            double width,
-            double height,
-            double fontSize,
-            MapFrame frame,
-            double offset,
-            string nameSuffix)
-        {
-            candidates.Add(CreateLabelPlacement("right" + nameSuffix, request.Point.X + offset, request.Point.Y - (height / 2), width, height, fontSize, frame, "start"));
-            candidates.Add(CreateLabelPlacement("left" + nameSuffix, request.Point.X - offset - width, request.Point.Y - (height / 2), width, height, fontSize, frame, "end"));
-            candidates.Add(CreateLabelPlacement("top" + nameSuffix, request.Point.X - (width / 2), request.Point.Y - offset - height, width, height, fontSize, frame, "middle"));
-            candidates.Add(CreateLabelPlacement("bottom" + nameSuffix, request.Point.X - (width / 2), request.Point.Y + offset, width, height, fontSize, frame, "middle"));
-            candidates.Add(CreateLabelPlacement("top-right" + nameSuffix, request.Point.X + (offset * 0.8), request.Point.Y - offset - height, width, height, fontSize, frame, "start"));
-            candidates.Add(CreateLabelPlacement("bottom-right" + nameSuffix, request.Point.X + (offset * 0.8), request.Point.Y + (offset * 0.75), width, height, fontSize, frame, "start"));
-            candidates.Add(CreateLabelPlacement("top-left" + nameSuffix, request.Point.X - (offset * 0.8) - width, request.Point.Y - offset - height, width, height, fontSize, frame, "end"));
-            candidates.Add(CreateLabelPlacement("bottom-left" + nameSuffix, request.Point.X - (offset * 0.8) - width, request.Point.Y + (offset * 0.75), width, height, fontSize, frame, "end"));
-        }
-
-        // Length of the segment portion inside the rectangle (Liang-Barsky clip),
-        // matching the desktop renderer's route-under-label penalty.
-        private static double SegmentLengthInsideRect(Point2 a, Point2 b, Rect2 rect)
-        {
-            double dx = b.X - a.X;
-            double dy = b.Y - a.Y;
-            double t0 = 0;
-            double t1 = 1;
-            if (!ClipParameter(-dx, a.X - rect.X, ref t0, ref t1)
-                || !ClipParameter(dx, rect.Right - a.X, ref t0, ref t1)
-                || !ClipParameter(-dy, a.Y - rect.Y, ref t0, ref t1)
-                || !ClipParameter(dy, rect.Bottom - a.Y, ref t0, ref t1))
-            {
-                return 0;
-            }
-
-            return t1 > t0 ? Math.Sqrt((dx * dx) + (dy * dy)) * (t1 - t0) : 0;
-        }
-
-        private static bool ClipParameter(double p, double q, ref double t0, ref double t1)
-        {
-            if (Math.Abs(p) < 0.000001)
-            {
-                return q >= 0;
-            }
-
-            double r = q / p;
-            if (p < 0)
-            {
-                if (r > t1)
-                {
-                    return false;
-                }
-
-                if (r > t0)
-                {
-                    t0 = r;
-                }
-            }
-            else
-            {
-                if (r < t0)
-                {
-                    return false;
-                }
-
-                if (r < t1)
-                {
-                    t1 = r;
-                }
-            }
-
-            return true;
         }
 
         private static LabelPlacement PlaceLegacyLabel(Point2 station, double estimatedWidth, double fontSize, MapFrame frame)
@@ -2131,30 +2012,7 @@ namespace MetroDiagram.Engine
             return new LabelPlacement(
                 x,
                 baselineY,
-                new Rect2(x, baselineY - fontSize, width, fontSize + 4),
-                "legacy",
-                0,
-                0);
-        }
-
-        private static LabelPlacement CreateLabelPlacement(
-            string positionName,
-            double x,
-            double top,
-            double width,
-            double height,
-            double fontSize,
-            MapFrame frame,
-            string anchor = "start")
-        {
-            x = Clamp(x, frame.Left, Math.Max(frame.Left, frame.Right - width));
-            top = Clamp(top, frame.Top, Math.Max(frame.Top, frame.Bottom - height));
-
-            // The collision box is always the full text extent; the text x is the
-            // anchor point so the rendered glyphs stay inside the estimated box
-            // even when the runtime font metrics differ from the estimate.
-            double textX = anchor == "middle" ? x + (width / 2) : anchor == "end" ? x + width : x;
-            return new LabelPlacement(textX, top + fontSize, new Rect2(x, top, width, height), positionName, 0, 0, anchor);
+                new Rect2(x, baselineY - fontSize, width, fontSize + 4));
         }
 
         private static double EstimateTextWidth(string text, double fontSize)
@@ -2179,66 +2037,6 @@ namespace MetroDiagram.Engine
             double languageAwareWidth = Math.Max(units, 2) * fontSize;
             double legacySafeWidth = Math.Max((text ?? string.Empty).Length, 2) * fontSize * 0.72;
             return Math.Max(languageAwareWidth, legacySafeWidth);
-        }
-
-        private static List<Segment2> BuildRouteObstacles(List<RenderedRoute> routes)
-        {
-            List<Segment2> segments = new List<Segment2>();
-            foreach (RenderedRoute route in routes)
-            {
-                for (int i = 1; i < route.Points.Count; i++)
-                {
-                    segments.Add(new Segment2(route.Points[i - 1], route.Points[i]));
-                }
-            }
-
-            return segments;
-        }
-
-        private static bool SegmentIntersectsRect(Point2 a, Point2 b, Rect2 rect)
-        {
-            if (rect.Contains(a) || rect.Contains(b))
-            {
-                return true;
-            }
-
-            Point2 topLeft = new Point2(rect.X, rect.Y);
-            Point2 topRight = new Point2(rect.Right, rect.Y);
-            Point2 bottomRight = new Point2(rect.Right, rect.Bottom);
-            Point2 bottomLeft = new Point2(rect.X, rect.Bottom);
-            return SegmentsCrossOrTouch(a, b, topLeft, topRight)
-                || SegmentsCrossOrTouch(a, b, topRight, bottomRight)
-                || SegmentsCrossOrTouch(a, b, bottomRight, bottomLeft)
-                || SegmentsCrossOrTouch(a, b, bottomLeft, topLeft);
-        }
-
-        private static bool SegmentsCrossOrTouch(Point2 a, Point2 b, Point2 c, Point2 d)
-        {
-            if (Math.Max(a.X, b.X) < Math.Min(c.X, d.X)
-                || Math.Max(c.X, d.X) < Math.Min(a.X, b.X)
-                || Math.Max(a.Y, b.Y) < Math.Min(c.Y, d.Y)
-                || Math.Max(c.Y, d.Y) < Math.Min(a.Y, b.Y))
-            {
-                return false;
-            }
-
-            double first = Orientation(a, b, c);
-            double second = Orientation(a, b, d);
-            double third = Orientation(c, d, a);
-            double fourth = Orientation(c, d, b);
-            return first * second <= 0 && third * fourth <= 0;
-        }
-
-        private static double GetClearRadius(
-            MetroSnapshotStation station,
-            Dictionary<string, StationMarker> markers,
-            HashSet<string> terminalIds,
-            PortableRenderOptions options)
-        {
-            double radius = GetStationRadius(station, terminalIds, options);
-            return markers.TryGetValue(station.Id, out StationMarker marker)
-                ? marker.ClearRadius(radius, options.RouteWidth)
-                : radius;
         }
 
         private static double GetStationRadius(MetroSnapshotStation station, HashSet<string> terminalIds, PortableRenderOptions options)
@@ -2385,30 +2183,19 @@ namespace MetroDiagram.Engine
 
         private sealed class LabelRequest
         {
-            public LabelRequest(
-                MetroSnapshotStation station,
-                Point2 point,
-                string text,
-                double stationRadius,
-                int priority,
-                int index,
-                bool important)
+            public LabelRequest(MetroSnapshotStation station, Point2 point, string text, int priority, bool important)
             {
                 Station = station;
                 Point = point;
                 Text = text;
-                StationRadius = stationRadius;
                 Priority = priority;
-                Index = index;
                 Important = important;
             }
 
             public MetroSnapshotStation Station { get; }
             public Point2 Point { get; }
             public string Text { get; }
-            public double StationRadius { get; }
             public int Priority { get; }
-            public int Index { get; }
             public bool Important { get; }
         }
 
@@ -2504,31 +2291,16 @@ namespace MetroDiagram.Engine
 
         private struct LabelPlacement
         {
-            public LabelPlacement(
-                double x,
-                double baselineY,
-                Rect2 box,
-                string positionName,
-                double labelOverlapArea,
-                double score,
-                string anchor = "start")
+            public LabelPlacement(double x, double baselineY, Rect2 box)
             {
                 X = x;
                 BaselineY = baselineY;
                 Box = box;
-                PositionName = positionName;
-                LabelOverlapArea = labelOverlapArea;
-                Score = score;
-                Anchor = anchor;
             }
 
             public double X { get; }
             public double BaselineY { get; }
             public Rect2 Box { get; }
-            public string PositionName { get; }
-            public double LabelOverlapArea { get; }
-            public double Score { get; }
-            public string Anchor { get; }
         }
 
         private struct Point2
@@ -2536,13 +2308,6 @@ namespace MetroDiagram.Engine
             public Point2(double x, double y) { X = x; Y = y; }
             public double X { get; }
             public double Y { get; }
-        }
-
-        private struct Segment2
-        {
-            public Segment2(Point2 a, Point2 b) { A = a; B = b; }
-            public Point2 A { get; }
-            public Point2 B { get; }
         }
 
         private struct Rect2
@@ -2555,19 +2320,6 @@ namespace MetroDiagram.Engine
             public double Right { get { return X + Width; } }
             public double Bottom { get { return Y + Height; } }
             public bool Intersects(Rect2 other) { return X < other.X + other.Width && X + Width > other.X && Y < other.Y + other.Height && Y + Height > other.Y; }
-            public double OverlapArea(Rect2 other)
-            {
-                double width = Math.Max(0, Math.Min(Right, other.Right) - Math.Max(X, other.X));
-                double height = Math.Max(0, Math.Min(Bottom, other.Bottom) - Math.Max(Y, other.Y));
-                return width * height;
-            }
-
-            public bool Contains(Point2 point) { return point.X >= X && point.X <= Right && point.Y >= Y && point.Y <= Bottom; }
-
-            public static Rect2 FromCenter(Point2 point, double width, double height)
-            {
-                return new Rect2(point.X - (width / 2), point.Y - (height / 2), width, height);
-            }
         }
     }
 }

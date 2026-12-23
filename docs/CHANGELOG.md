@@ -17,6 +17,8 @@
   stops there is stretched across them.
 - Corners fall between stations rather than on plain stops, with rounder curves.
 - Loop lines close.
+- Station names keep to one side of their line, and no longer cover each other or
+  land across another line from their station.
 
 - Removed the `schematic-v2` layout mode. `schematic-map` is built on the same
   layout engine and is unchanged; the engine keeps its `SchematicV2` file and

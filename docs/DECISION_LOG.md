@@ -19,6 +19,20 @@ networks drew stations on top of each other on one surface or the other.
 Consequence: a pass takes and returns plain points (`MapPoint`) and knows nothing
 about either renderer's types. Fixing one fixes both; check both surfaces.
 
+## Place Station Names As One Problem
+
+Decision: `StationLabels` in `MetroDiagram.Engine` chooses every name's position
+together, for `schematic-beta` and the in-game schematic. The other layouts keep
+the older one-at-a-time placement and their exact output.
+
+Reason: which side of a line its names run down is a property of the line. Placed
+one at a time, neighbouring stops took opposite sides about a third of the time.
+
+Consequence: moving or hiding one name can move others. A side the user picks in
+the Viewer is fixed first and the rest arrange themselves round it. Of the in-game
+names a line still runs through, about three in four have no clear place at all;
+that needs more room between stations, not a better choice of place.
+
 ## Slide Stops Off Corners Instead Of Bending The Line Around Them
 
 Decision: when a line turns at a plain stop, move the marker along the line. The

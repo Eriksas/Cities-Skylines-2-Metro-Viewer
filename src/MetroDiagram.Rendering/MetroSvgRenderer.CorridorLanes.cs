@@ -1,4 +1,3 @@
-using MetroDiagram.Core.Models;
 using MetroDiagram.Engine;
 
 namespace MetroDiagram.Rendering;
@@ -27,45 +26,40 @@ public sealed partial class MetroSvgRenderer
             options.EnableStationStraightRuns);
     }
 
-    private static Dictionary<string, StationMarker> FindStationMarkers(
-        CorridorLaneLayout lanes,
-        Dictionary<string, SvgPoint> layoutPoints)
+    /// <summary>
+    /// What putting the lines in lanes did to the sheet: where each station's marker
+    /// went, and the lines as drawn. Empty for the layouts that do not use lanes.
+    /// </summary>
+    private sealed record LanedDrawing(
+        IReadOnlyDictionary<string, StationMarker> Markers,
+        IReadOnlyList<IReadOnlyList<MapPoint>> Paths)
     {
-        Dictionary<string, StationMarker> markers = new(StringComparer.Ordinal);
-        foreach ((string id, SvgPoint point) in layoutPoints)
+        public static readonly LanedDrawing None = new(new Dictionary<string, StationMarker>(), []);
+
+        public static LanedDrawing From(CorridorLaneLayout lanes, Dictionary<string, SvgPoint> layoutPoints)
         {
-            if (lanes.Stations.TryGetValue(new MapPoint(point.X, point.Y), out StationMarker marker))
+            Dictionary<string, StationMarker> markers = new(StringComparer.Ordinal);
+            foreach ((string id, SvgPoint point) in layoutPoints)
             {
-                markers[id] = marker;
+                if (lanes.Stations.TryGetValue(new MapPoint(point.X, point.Y), out StationMarker marker))
+                {
+                    markers[id] = marker;
+                }
             }
+
+            return new LanedDrawing(markers, lanes.Routes);
         }
 
-        return markers;
-    }
-
-    private static Dictionary<string, SvgPoint> MoveStationsToMarkers(
-        Dictionary<string, SvgPoint> stationPoints,
-        Dictionary<string, StationMarker> markers)
-    {
-        return markers.Count == 0
-            ? stationPoints
-            : stationPoints.ToDictionary(
-                pair => pair.Key,
-                pair => markers.TryGetValue(pair.Key, out StationMarker marker)
-                    ? new SvgPoint(marker.Center.X, marker.Center.Y)
-                    : pair.Value,
-                StringComparer.Ordinal);
-    }
-
-    /// <summary>Radius labels keep clear of: the marker's, or a stretched marker's far end.</summary>
-    private static double GetClearStationRadius(
-        MetroStation station,
-        Dictionary<string, StationMarker> markers,
-        SvgRenderOptions options)
-    {
-        double radius = GetStationRadius(station, options);
-        return markers.TryGetValue(station.Id!, out StationMarker marker)
-            ? marker.ClearRadius(radius, SvgVisualStyle.From(options).BaseRouteWidth)
-            : radius;
+        public Dictionary<string, SvgPoint> MoveStations(Dictionary<string, SvgPoint> stationPoints)
+        {
+            return Markers.Count == 0
+                ? stationPoints
+                : stationPoints.ToDictionary(
+                    pair => pair.Key,
+                    pair => Markers.TryGetValue(pair.Key, out StationMarker marker)
+                        ? new SvgPoint(marker.Center.X, marker.Center.Y)
+                        : pair.Value,
+                    StringComparer.Ordinal);
+        }
     }
 }

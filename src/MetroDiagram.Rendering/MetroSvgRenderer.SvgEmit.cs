@@ -267,8 +267,7 @@ public sealed partial class MetroSvgRenderer
         return null;
     }
 
-    /// <summary>Returns where the stations belong once their lines are in lanes; empty when nothing moved.</summary>
-    private static Dictionary<string, StationMarker> AppendRoutes(
+    private static LanedDrawing AppendRoutes(
         StringBuilder svg,
         List<MetroStation> stations,
         List<DisplayLineFamily> families,
@@ -334,9 +333,9 @@ public sealed partial class MetroSvgRenderer
                 svg,
                 BuildGeographicCorridorRenderPlan(renderRoutes, stationsById, geometry, options),
                 options);
-            AppendTransitMapRouteBadges(svg, renderRoutes, stations, stationPoints, [], terminalStationIds, options, hasLegend);
+            AppendTransitMapRouteBadges(svg, renderRoutes, stations, stationPoints, LanedDrawing.None, terminalStationIds, options, hasLegend);
             svg.AppendLine("</g>");
-            return [];
+            return LanedDrawing.None;
         }
 
         // With the octilinear snap on, lines share a corridor by lying on the
@@ -346,14 +345,14 @@ public sealed partial class MetroSvgRenderer
         // instead, which is exact once the layout is snapped.
         bool useCorridorLanes = IsBetaLayout(options) && options.EnableOctilinearSnap;
         CorridorLaneLayout? corridorLanes = useCorridorLanes ? ArrangeCorridorLanes(renderRoutes, options) : null;
-        Dictionary<string, StationMarker> markers = corridorLanes is null
-            ? []
-            : FindStationMarkers(corridorLanes, geometry.StationPoints);
-        stationPoints = MoveStationsToMarkers(stationPoints, markers);
+        LanedDrawing lanes = corridorLanes is null
+            ? LanedDrawing.None
+            : LanedDrawing.From(corridorLanes, geometry.StationPoints);
+        stationPoints = lanes.MoveStations(stationPoints);
         double markerReach = SvgVisualStyle.From(options).BaseRouteWidth;
         Func<SvgPoint, bool>? holdsStation = corridorLanes is null
             ? null
-            : corner => markers.Values.Any(marker =>
+            : corner => lanes.Markers.Values.Any(marker =>
                 Distance(new SvgPoint(marker.Center.X, marker.Center.Y), corner) < markerReach);
         int laneIndex = 0;
         Dictionary<ParallelEdgeKey, ParallelSharedEdge> parallelPlan =
@@ -432,9 +431,9 @@ public sealed partial class MetroSvgRenderer
             }
         }
 
-        AppendTransitMapRouteBadges(svg, renderRoutes, stations, stationPoints, markers, terminalStationIds, options, hasLegend);
+        AppendTransitMapRouteBadges(svg, renderRoutes, stations, stationPoints, lanes, terminalStationIds, options, hasLegend);
         svg.AppendLine("</g>");
-        return markers;
+        return lanes;
     }
 
     private static string BuildSchematicV2RouteGuideAttributes(DisplayLineFamily family, RenderGeometry geometry)
@@ -473,7 +472,7 @@ public sealed partial class MetroSvgRenderer
         List<RenderRoute> renderRoutes,
         List<MetroStation> stations,
         Dictionary<string, SvgPoint> stationPoints,
-        Dictionary<string, StationMarker> markers,
+        LanedDrawing lanes,
         HashSet<string> terminalStationIds,
         SvgRenderOptions options,
         bool hasLegend)
@@ -484,7 +483,7 @@ public sealed partial class MetroSvgRenderer
         }
 
         List<DisplayLineFamily> badgeFamilies = renderRoutes.Select(route => route.Family).DistinctBy(family => family.FamilyKey).ToList();
-        List<SvgRect> occupiedBoxes = BuildTransitMapBadgeOccupiedBoxes(stations, badgeFamilies, stationPoints, markers, terminalStationIds, options, hasLegend);
+        List<SvgRect> occupiedBoxes = BuildTransitMapBadgeOccupiedBoxes(stations, badgeFamilies, stationPoints, lanes, terminalStationIds, options, hasLegend);
         SvgRect bounds = CreateGeometryBounds(options, reserveLegendSpace: false);
         svg.AppendLine("""<g id="route-badges" data-map-style="transit-map">""");
         foreach (RenderRoute renderRoute in renderRoutes)
@@ -521,7 +520,7 @@ public sealed partial class MetroSvgRenderer
         List<MetroStation> stations,
         List<DisplayLineFamily> displayFamilies,
         Dictionary<string, SvgPoint> stationPoints,
-        Dictionary<string, StationMarker> markers,
+        LanedDrawing lanes,
         HashSet<string> terminalStationIds,
         SvgRenderOptions options,
         bool hasLegend)
@@ -534,7 +533,7 @@ public sealed partial class MetroSvgRenderer
             occupied.Add(SvgRect.FromCenter(point.X, point.Y, markerRadius * markerBufferMultiplier, markerRadius * markerBufferMultiplier));
         }
 
-        foreach (PlacedLabel label in BuildPlacedLabels(stations, displayFamilies, stationPoints, markers, terminalStationIds, options, hasLegend))
+        foreach (PlacedLabel label in BuildPlacedLabels(stations, displayFamilies, stationPoints, lanes, terminalStationIds, options, hasLegend))
         {
             double inflateX = IsSchematicMapLayout(options) ? 12 : 8;
             double inflateY = IsSchematicMapLayout(options) ? 8 : 6;
@@ -794,7 +793,7 @@ public sealed partial class MetroSvgRenderer
         StringBuilder svg,
         List<MetroStation> stations,
         Dictionary<string, SvgPoint> stationPoints,
-        Dictionary<string, StationMarker> markers,
+        LanedDrawing lanes,
         Dictionary<string, StationRenderAnchor> stationAnchors,
         Dictionary<string, SchematicStationAdjustment> schematicStationAdjustments,
         List<SchematicV2DenseStationPair> schematicV2DenseStationPairs,
@@ -828,7 +827,7 @@ public sealed partial class MetroSvgRenderer
             string schematicAdjustmentAttributes = BuildSchematicStationAdjustmentAttributes(station.Id!, schematicStationAdjustments);
             string schematicV2DenseAttributes = BuildSchematicV2DenseStationAttributes(station.Id!, schematicV2DenseStationPairs);
             string layoutOverrideAttributes = IsStationOverridden(station.Id!, options.LayoutOverrides) ? " data-layout-override=\"station\"" : string.Empty;
-            bool spans = markers.TryGetValue(station.Id!, out StationMarker marker)
+            bool spans = lanes.Markers.TryGetValue(station.Id!, out StationMarker marker)
                 && marker.NeedsSpan(radius, visualStyle.BaseRouteWidth);
             if (spans)
             {
@@ -861,14 +860,14 @@ public sealed partial class MetroSvgRenderer
         List<MetroStation> stations,
         List<DisplayLineFamily> displayFamilies,
         Dictionary<string, SvgPoint> stationPoints,
-        Dictionary<string, StationMarker> markers,
+        LanedDrawing lanes,
         Dictionary<string, StationRenderAnchor> stationAnchors,
         Dictionary<string, SchematicStationAdjustment> schematicStationAdjustments,
         HashSet<string> terminalStationIds,
         SvgRenderOptions options,
         bool hasLegend)
     {
-        List<PlacedLabel> placedLabels = BuildPlacedLabels(stations, displayFamilies, stationPoints, markers, terminalStationIds, options, hasLegend);
+        List<PlacedLabel> placedLabels = BuildPlacedLabels(stations, displayFamilies, stationPoints, lanes, terminalStationIds, options, hasLegend);
         svg.AppendLine("""<g id="labels">""");
         foreach (PlacedLabel label in placedLabels.OrderBy(label => label.Priority).ThenBy(label => label.Index))
         {
@@ -977,7 +976,7 @@ public sealed partial class MetroSvgRenderer
         List<MetroStation> stations,
         List<DisplayLineFamily> displayFamilies,
         Dictionary<string, SvgPoint> stationPoints,
-        Dictionary<string, StationMarker> markers,
+        LanedDrawing lanes,
         HashSet<string> terminalStationIds,
         SvgRenderOptions options,
         bool hasLegend)
@@ -987,7 +986,7 @@ public sealed partial class MetroSvgRenderer
             .Select(station =>
             {
                 SvgPoint point = stationPoints[station.Id!];
-                double radius = GetClearStationRadius(station, markers, options) + 1.5;
+                double radius = GetStationRadius(station, options) + 1.5;
                 return SvgRect.FromCenter(point.X, point.Y, radius * 2, radius * 2);
             })
             .ToList();
@@ -1018,10 +1017,15 @@ public sealed partial class MetroSvgRenderer
 
             int priority = CalculateLabelPriority(isInterchange, isTerminal, isGenericName);
             bool canHideWhenCrowded = !isProtected && (isGenericName || (!isInterchange && !isTerminal));
-            labelRequests.Add(new LabelRequest(station, name, point, GetClearStationRadius(station, markers, options), priority, i, isProtected, canHideWhenCrowded, isInterchange, isTerminal, isGenericName));
+            labelRequests.Add(new LabelRequest(station, name, point, GetStationRadius(station, options), priority, i, isProtected, canHideWhenCrowded, isInterchange, isTerminal, isGenericName));
         }
 
         SvgRect allowedBounds = CreateAllowedLabelBounds(options, hasLegend);
+        if (lanes.Paths.Count > 0)
+        {
+            return PlaceLabelsAlongLines(stations, displayFamilies, stationPoints, lanes, labelRequests, allowedBounds, options);
+        }
+
         List<(SvgPoint A, SvgPoint B)> routeObstacles = BuildLabelRouteObstacles(displayFamilies, stationPoints);
         List<PlacedLabel> placedLabels = [];
         List<SvgRect> placedLabelBoxes = [];
@@ -1046,6 +1050,113 @@ public sealed partial class MetroSvgRenderer
         }
 
         return placedLabels;
+    }
+
+    /// <summary>
+    /// Places every name at once, so that a line's names keep to one side of it.
+    /// See <see cref="StationLabels"/>. A side the user picked is the only one that
+    /// name is offered, and the rest arrange themselves round it.
+    /// </summary>
+    private static List<PlacedLabel> PlaceLabelsAlongLines(
+        List<MetroStation> stations,
+        List<DisplayLineFamily> displayFamilies,
+        Dictionary<string, SvgPoint> stationPoints,
+        LanedDrawing lanes,
+        List<LabelRequest> labelRequests,
+        SvgRect allowedBounds,
+        SvgRenderOptions options)
+    {
+        double stroke = SvgVisualStyle.From(options).BaseRouteWidth;
+        Dictionary<string, LabelRequest> requestById = labelRequests
+            .DistinctBy(request => request.Station.Id)
+            .ToDictionary(request => request.Station.Id!, StringComparer.Ordinal);
+        List<MetroStation> drawn = stations
+            .Where(station => !string.IsNullOrWhiteSpace(station.Id) && stationPoints.ContainsKey(station.Id!))
+            .DistinctBy(station => station.Id)
+            .ToList();
+        List<LabelledStation> labelled = drawn.Select(station =>
+        {
+            MapPoint center = new(stationPoints[station.Id!].X, stationPoints[station.Id!].Y);
+            double radius = GetStationRadius(station, options);
+            (double reachX, double reachY) = lanes.Markers.TryGetValue(station.Id!, out StationMarker marker)
+                ? marker.Reach(radius, stroke)
+                : (radius, radius);
+            IReadOnlyList<LabelSlot> slots = [];
+            if (requestById.TryGetValue(station.Id!, out LabelRequest request))
+            {
+                slots = StationLabels.SlotsAround(
+                    center,
+                    reachX,
+                    reachY,
+                    EstimateTextWidth(request.Text, options.LabelFontSize),
+                    options.LabelFontSize * 1.25,
+                    options.LabelGap);
+                LabelLayoutOverride? chosenByUser = options.LayoutOverrides?.Labels.GetValueOrDefault(station.Id!);
+                List<LabelSlot> picked = slots
+                    .Where(slot => string.Equals(slot.Name, chosenByUser?.Position?.Trim(), StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                slots = picked.Count > 0 ? picked : slots;
+            }
+
+            return new LabelledStation(
+                center,
+                reachX + 1.5,
+                reachY + 1.5,
+                slots,
+                options.HideCrowdedLabels && request.CanHideWhenCrowded);
+        }).ToList();
+
+        Dictionary<string, int> indexById = drawn
+            .Select((station, index) => (station.Id, index))
+            .ToDictionary(pair => pair.Id!, pair => pair.index, StringComparer.Ordinal);
+        int[] chosen = StationLabels.Place(
+            labelled,
+            displayFamilies
+                .Select(family => (IReadOnlyList<int>)(family.PrimaryLine.Stops ?? [])
+                    .Where(stop => stop is not null && indexById.ContainsKey(stop))
+                    .Select(stop => indexById[stop])
+                    .ToList())
+                .ToList(),
+            lanes.Paths,
+            stroke,
+            new LabelBox(allowedBounds.Left, allowedBounds.Top, allowedBounds.Right, allowedBounds.Bottom));
+
+        List<PlacedLabel> placed = [];
+        for (int i = 0; i < drawn.Count; i++)
+        {
+            if (chosen[i] == StationLabels.Hidden)
+            {
+                continue;
+            }
+
+            LabelRequest request = requestById[drawn[i].Id!];
+            LabelSlot slot = labelled[i].Slots[chosen[i]];
+            double x = slot.Anchor switch
+            {
+                "end" => slot.Box.Right,
+                "middle" => (slot.Box.Left + slot.Box.Right) / 2,
+                _ => slot.Box.Left
+            };
+            PlacedLabel label = new(
+                request.Station.Id!,
+                request.Text,
+                x,
+                slot.Box.Top + options.LabelFontSize,
+                slot.Anchor,
+                slot.Name,
+                new SvgRect(slot.Box.Left, slot.Box.Top, slot.Box.Right, slot.Box.Bottom),
+                request.Priority,
+                request.Index,
+                0,
+                0,
+                request.IsInterchange,
+                request.IsTerminal,
+                request.IsGenericName);
+            TryApplyLabelOverride(label, request, options, options.LayoutOverrides, out label);
+            placed.Add(label);
+        }
+
+        return placed;
     }
 
     private static bool IsLabelHiddenByOverride(string stationId, LayoutOverrideDocument? overrides)
