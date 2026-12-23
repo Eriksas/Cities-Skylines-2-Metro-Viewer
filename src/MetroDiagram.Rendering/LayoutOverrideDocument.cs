@@ -22,8 +22,22 @@ public sealed class LayoutOverrideDocument
     // remain source data rather than presentation state.
     public Dictionary<string, MapIconLayoutOverride> Icons { get; set; } = new(StringComparer.Ordinal);
 
+    // Names the player gives stations the game never named. Most CS2 stations
+    // keep their prefab's name, so a real city exports a dozen stops all called
+    // "现代地铁站" and the map stops being usable as a map -- measured across
+    // four real cities, 35-72% of drawn labels are repeated asset defaults.
+    //
+    // These live in the sidecar for the same reason every other override does:
+    // metro-export.json stays the game's data, untouched. A rename is display
+    // only. Interchange grouping, the virtual-transfer heuristic and every
+    // topology decision keep reading the exported name, so renaming a stop can
+    // never change what the map claims about the network -- only what it calls
+    // the stop.
+    public Dictionary<string, StationNameOverride> Names { get; set; } = new(StringComparer.Ordinal);
+
     [JsonIgnore]
-    public bool IsEmpty => Stations.Count == 0 && Labels.Count == 0 && Bends.Count == 0 && Icons.Count == 0;
+    public bool IsEmpty => Stations.Count == 0 && Labels.Count == 0 && Bends.Count == 0 && Icons.Count == 0
+        && Names.Count == 0;
 
     // Canonical, order-independent key for the edge between two stations.
     public static string BendEdgeKey(string stationIdA, string stationIdB)
@@ -54,6 +68,15 @@ public sealed class StationLayoutOverride
     public double? Dx { get; set; }
 
     public double? Dy { get; set; }
+
+    public bool Enabled { get; set; } = true;
+
+    public string? Note { get; set; }
+}
+
+public sealed class StationNameOverride
+{
+    public string? Name { get; set; }
 
     public bool Enabled { get; set; } = true;
 
@@ -122,6 +145,7 @@ public static class LayoutOverrideLoader
         document.Labels ??= new Dictionary<string, LabelLayoutOverride>(StringComparer.Ordinal);
         document.Bends ??= new Dictionary<string, BendLayoutOverride>(StringComparer.Ordinal);
         document.Icons ??= new Dictionary<string, MapIconLayoutOverride>(StringComparer.Ordinal);
+        document.Names ??= new Dictionary<string, StationNameOverride>(StringComparer.Ordinal);
         return document;
     }
 

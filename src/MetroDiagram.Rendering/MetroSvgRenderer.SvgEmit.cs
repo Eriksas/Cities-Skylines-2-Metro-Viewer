@@ -973,10 +973,20 @@ public sealed partial class MetroSvgRenderer
                 continue;
             }
 
-            string name = string.IsNullOrWhiteSpace(station.Name) ? station.Id! : station.Name!;
+            // Display only. Everything above this line -- interchange grouping,
+            // the virtual-transfer heuristic, route chains -- has already run on
+            // the exported name, so a rename cannot change what the map says
+            // about the network.
+            string? renamed = ResolveStationNameOverride(station.Id!, options.LayoutOverrides);
+            string name = renamed
+                ?? (string.IsNullOrWhiteSpace(station.Name) ? station.Id! : station.Name!);
             bool isTerminal = terminalStationIds.Contains(station.Id!);
             bool isInterchange = IsInterchange(station);
-            bool isGenericName = StationLabelClassifier.IsGenericOrFallbackName(name, station.Id);
+            // A station the player has named is named, whatever the game called
+            // it: it must not be dropped by HideGenericStationLabels or demoted
+            // in the crowding order, or renaming would not fix the map.
+            bool isGenericName = renamed is null
+                && StationLabelClassifier.IsGenericOrFallbackName(name, station.Id);
             bool isProtected = isInterchange && options.AlwaysShowInterchanges || isTerminal && options.AlwaysShowTerminals;
             if (options.HideGenericStationLabels && isGenericName && !isProtected)
             {
@@ -1013,6 +1023,25 @@ public sealed partial class MetroSvgRenderer
         }
 
         return placedLabels;
+    }
+
+    /// <summary>
+    /// The name the player gave this station, or null to keep the exported one.
+    /// A blank override is not a rename to nothing -- it is an unfinished edit,
+    /// and falling back keeps the map labelled while the player works through
+    /// the list.
+    /// </summary>
+    private static string? ResolveStationNameOverride(string stationId, LayoutOverrideDocument? overrides)
+    {
+        if (overrides?.Names.TryGetValue(stationId, out StationNameOverride? nameOverride) != true
+            || nameOverride is null
+            || !nameOverride.Enabled
+            || string.IsNullOrWhiteSpace(nameOverride.Name))
+        {
+            return null;
+        }
+
+        return nameOverride.Name!.Trim();
     }
 
     private static bool IsLabelHiddenByOverride(string stationId, LayoutOverrideDocument? overrides)
